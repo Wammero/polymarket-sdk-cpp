@@ -98,6 +98,10 @@ if(POLYMARKET_ENABLE_WS)
     target_sources(polymarket PRIVATE src/ws/ws_client.cpp)
     target_link_libraries(polymarket PRIVATE uSockets)
     target_compile_definitions(polymarket PUBLIC POLYMARKET_USE_WS)
+
+    # OpenSSL headers use C-style casts internally — suppress for this file
+    set_source_files_properties(src/ws/ws_client.cpp PROPERTIES
+        COMPILE_OPTIONS "-Wno-old-style-cast")
 endif()
 
 # --- Tests ---
