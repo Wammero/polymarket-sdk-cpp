@@ -1,0 +1,46 @@
+# Build
+build/
+cmake-build-*/
+out/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.cache/
+compile_commands.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Dependencies (FetchContent)
+_deps/
+
+# Compiled
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.lib
+*.exe
+
+# Profiling / coverage
+*.gcda
+*.gcno
+*.gcov
+*.profraw
+*.profdata
+
+# Secrets
+.env
+*.pem
+*.key
+build-*/
+
+# Reference SDKs (local only)
+clob-client/
+rs-clob-client/

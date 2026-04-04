@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake gcc-13 g++-13 libssl-dev libcurl4-openssl-dev python3
+
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc-13 \
+            -DCMAKE_CXX_COMPILER=g++-13
+          cmake --build build -j$(nproc)
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## Installation
+
+            ```cmake
+            include(FetchContent)
+            FetchContent_Declare(polymarket
+                GIT_REPOSITORY https://github.com/Wammero/polymarket-sdk-cpp.git
+                GIT_TAG ${{ github.ref_name }})
+            FetchContent_MakeAvailable(polymarket)
+            target_link_libraries(your_app PRIVATE polymarket)
+            ```
+
+            See [CHANGELOG.md](CHANGELOG.md) for details.

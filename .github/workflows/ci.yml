@@ -1,0 +1,202 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc-13, gcc-14]
+        include:
+          - compiler: gcc-13
+            cc: gcc-13
+            cxx: g++-13
+            packages: gcc-13 g++-13
+          - compiler: gcc-14
+            cc: gcc-14
+            cxx: g++-14
+            packages: gcc-14 g++-14
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache CMake build
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-${{ matrix.compiler }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libssl-dev libcurl4-openssl-dev python3 ${{ matrix.packages }}
+
+      - name: Configure
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DPOLYMARKET_BUILD_BENCH=OFF
+
+      - name: Build
+        run: cmake --build build -j$(nproc)
+
+      - name: Unit tests
+        run: ctest --test-dir build -R "^(crypto|auth|order|error|query_params|json_parse|containers|config|enums|rtds)$" --output-on-failure
+
+      - name: Integration tests
+        run: ctest --test-dir build -R "^(api|ws)$" --output-on-failure
+
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache CMake build
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-macos-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Install dependencies
+        run: brew install cmake openssl curl python3
+
+      - name: Configure
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSSL_ROOT_DIR=$(brew --prefix openssl) \
+            -DPOLYMARKET_BUILD_BENCH=OFF \
+            -DPOLYMARKET_ENABLE_MIMALLOC=OFF
+
+      - name: Build
+        run: cmake --build build -j$(sysctl -n hw.ncpu)
+
+      - name: Unit tests
+        run: ctest --test-dir build -R "^(crypto|auth|order|error|query_params|json_parse|containers|config|enums|rtds)$" --output-on-failure
+
+      - name: Integration tests
+        run: ctest --test-dir build -R "^(api|ws)$" --output-on-failure
+
+  live-smoke:
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache CMake build
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-live-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake gcc-13 g++-13 libssl-dev libcurl4-openssl-dev
+
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 \
+            -DPOLYMARKET_BUILD_BENCH=OFF -DPOLYMARKET_BUILD_EXAMPLES=OFF
+          cmake --build build -j$(nproc)
+
+      - name: Live API smoke tests (read-only)
+        env:
+          POLYMARKET_LIVE_TESTS: "1"
+        run: ./build/tests/test_live_api --reporter console
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [asan, tsan]
+        include:
+          - sanitizer: asan
+            cmake_flag: -DPOLYMARKET_ENABLE_ASAN=ON
+          - sanitizer: tsan
+            cmake_flag: -DPOLYMARKET_ENABLE_TSAN=ON
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache CMake build
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-san-${{ matrix.sanitizer }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake gcc-13 g++-13 libssl-dev libcurl4-openssl-dev python3
+
+      - name: Configure
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=gcc-13 \
+            -DCMAKE_CXX_COMPILER=g++-13 \
+            -DPOLYMARKET_BUILD_BENCH=OFF \
+            -DPOLYMARKET_BUILD_EXAMPLES=OFF \
+            ${{ matrix.cmake_flag }}
+
+      - name: Build
+        run: cmake --build build -j$(nproc)
+
+      - name: Unit tests
+        run: ctest --test-dir build -R "^(crypto|auth|order|error|query_params|json_parse|containers|config|enums|rtds)$" --output-on-failure
+
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache CMake build
+        uses: actions/cache@v4
+        with:
+          path: build-cov/_deps
+          key: deps-cov-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake gcc-13 g++-13 libssl-dev libcurl4-openssl-dev python3 python3-pip gcovr
+
+      - name: Configure
+        run: |
+          cmake -B build-cov -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=gcc-13 \
+            -DCMAKE_CXX_COMPILER=g++-13 \
+            -DCMAKE_CXX_FLAGS="--coverage -O0 -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="--coverage" \
+            -DPOLYMARKET_BUILD_BENCH=OFF \
+            -DPOLYMARKET_BUILD_EXAMPLES=OFF
+
+      - name: Build
+        run: cmake --build build-cov -j$(nproc)
+
+      - name: Run tests
+        run: ctest --test-dir build-cov --output-on-failure
+
+      - name: Generate coverage report
+        run: |
+          gcovr --root . --filter 'include/polymarket/' --filter 'src/' build-cov/ \
+            --gcov-ignore-errors=source_not_found \
+            --gcov-ignore-errors=no_working_dir_found \
+            --merge-mode-functions=merge-use-line-0 \
+            --print-summary \
+            --xml coverage.xml
+
+      - name: Upload coverage
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage.xml

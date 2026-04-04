@@ -1,0 +1,188 @@
+#pragma once
+
+#include <cassert>
+#include <compare>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+
+namespace polymarket {
+
+namespace detail {
+// Smallest unsigned type that can hold values up to N
+template<std::size_t N>
+using size_type_for = std::conditional_t<(N < 256), uint8_t,
+                      std::conditional_t<(N < 65536), uint16_t, uint32_t>>;
+} // namespace detail
+
+// Fixed-capacity string stored entirely inline (no heap allocation).
+// Trivially copyable, null-terminated, constexpr-friendly.
+//
+// Based on patterns from boost::static_string, folly::BasicFixedString, LLVM.
+// N = maximum number of characters (not counting null terminator).
+template<std::size_t N>
+class FixedStr {
+    static_assert(N > 0, "FixedStr requires N > 0");
+
+public:
+    using size_type = detail::size_type_for<N>;
+
+    // --- Construction ---
+
+    constexpr FixedStr() noexcept : data_{}, size_{0} {}
+
+    constexpr explicit FixedStr(std::string_view sv) noexcept : data_{}, size_{0} {
+        auto len = sv.size() <= N ? sv.size() : N; // clamp to capacity
+        size_ = static_cast<size_type>(len);
+        if (std::is_constant_evaluated()) {
+            for (std::size_t i = 0; i < len; ++i)
+                data_[i] = sv[i];
+        } else {
+            std::memcpy(data_, sv.data(), len);
+        }
+        data_[size_] = '\0';
+    }
+
+    constexpr FixedStr(const char* s) noexcept : FixedStr(std::string_view{s}) {}
+
+    // Default copy/move/dtor — trivially copyable
+    FixedStr(const FixedStr&) = default;
+    FixedStr& operator=(const FixedStr&) = default;
+    FixedStr(FixedStr&&) = default;
+    FixedStr& operator=(FixedStr&&) = default;
+    ~FixedStr() = default;
+
+    // --- Assignment ---
+
+    constexpr FixedStr& operator=(std::string_view sv) noexcept {
+        auto len = sv.size() <= N ? sv.size() : N;
+        size_ = static_cast<size_type>(len);
+        if (std::is_constant_evaluated()) {
+            for (std::size_t i = 0; i < len; ++i)
+                data_[i] = sv[i];
+        } else {
+            // memmove: safe when sv points into our own data_ (self-assign)
+            std::memmove(data_, sv.data(), len);
+        }
+        data_[size_] = '\0';
+        return *this;
+    }
+
+    // --- Accessors ---
+
+    constexpr const char* data() const noexcept { return data_; }
+    constexpr const char* c_str() const noexcept { return data_; }
+    constexpr char* data() noexcept { return data_; }
+
+    constexpr std::size_t size() const noexcept { return size_; }
+    constexpr std::size_t length() const noexcept { return size_; }
+    constexpr bool empty() const noexcept { return size_ == 0; }
+    static constexpr std::size_t capacity() noexcept { return N; }
+    static constexpr std::size_t max_size() noexcept { return N; }
+
+    constexpr char operator[](std::size_t i) const noexcept {
+        assert(i < size_);
+        return data_[i];
+    }
+
+    constexpr char& operator[](std::size_t i) noexcept {
+        assert(i < size_);
+        return data_[i];
+    }
+
+    // --- Iterators ---
+
+    constexpr const char* begin() const noexcept { return data_; }
+    constexpr const char* end() const noexcept { return data_ + size_; }
+    constexpr char* begin() noexcept { return data_; }
+    constexpr char* end() noexcept { return data_ + size_; }
+
+    // --- Conversion ---
+
+    constexpr std::string_view view() const noexcept { return {data_, size_}; }
+
+    // Implicit conversion to string_view (safe, non-owning)
+    constexpr operator std::string_view() const noexcept { return {data_, size_}; }
+
+    // Explicit conversion to std::string (allocates)
+    std::string str() const { return std::string(data_, size_); }
+
+    // --- Mutation ---
+
+    constexpr void clear() noexcept {
+        size_ = 0;
+        data_[0] = '\0';
+    }
+
+    constexpr void push_back(char c) noexcept {
+        if (size_ >= N) return; // silently drop if full
+        data_[size_] = c;
+        ++size_;
+        data_[size_] = '\0';
+    }
+
+    constexpr void resize(std::size_t new_size, char fill = '\0') noexcept {
+        if (new_size > N) new_size = N;
+        if (new_size > size_) {
+            if (std::is_constant_evaluated()) {
+                for (std::size_t i = size_; i < new_size; ++i)
+                    data_[i] = fill;
+            } else {
+                std::memset(data_ + size_, fill, new_size - size_);
+            }
+        }
+        size_ = static_cast<size_type>(new_size);
+        data_[size_] = '\0';
+    }
+
+    // --- Comparison (friend for ADL) ---
+
+    friend constexpr bool operator==(const FixedStr& a, const FixedStr& b) noexcept {
+        if (a.size_ != b.size_) return false;
+        if (std::is_constant_evaluated()) {
+            for (std::size_t i = 0; i < a.size_; ++i)
+                if (a.data_[i] != b.data_[i]) return false;
+            return true;
+        }
+        return std::memcmp(a.data_, b.data_, a.size_) == 0;
+    }
+
+    // operator!= auto-generated by C++20 from operator==
+
+    friend constexpr auto operator<=>(const FixedStr& a, const FixedStr& b) noexcept {
+        return std::string_view{a} <=> std::string_view{b};
+    }
+
+    // Heterogeneous comparison with string_view via implicit conversion
+    // (FixedStr -> string_view is implicit, so operator==(FixedStr, FixedStr)
+    //  handles const char* via FixedStr(const char*) constructor,
+    //  and string_view via operator string_view() + reversed candidate)
+
+private:
+    char data_[N + 1];  // +1 for null terminator
+    size_type size_;
+};
+
+static_assert(std::is_trivially_copyable_v<FixedStr<32>>);
+static_assert(std::is_trivially_copyable_v<FixedStr<42>>);
+static_assert(std::is_trivially_copyable_v<FixedStr<132>>);
+
+// --- Semantic type aliases ---
+using Address    = FixedStr<42>;   // "0x" + 40 hex chars
+using Signature  = FixedStr<132>;  // "0x" + 130 hex chars
+using HexHash    = FixedStr<66>;   // "0x" + 64 hex chars
+using Uint256Str = FixedStr<78>;   // uint256 decimal, max 78 digits
+using TokenId    = std::string;    // variable length, stays on heap
+
+} // namespace polymarket
+
+// --- std::hash specialization ---
+template<std::size_t N>
+struct std::hash<polymarket::FixedStr<N>> {
+    std::size_t operator()(const polymarket::FixedStr<N>& s) const noexcept {
+        return std::hash<std::string_view>{}(std::string_view{s});
+    }
+};

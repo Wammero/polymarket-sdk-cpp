@@ -1,0 +1,573 @@
+# polymarket-sdk-cpp — Full API Reference
+
+> Complete reference for AI agents. Every public class, method, and type.
+> Feed this file to Claude/GPT/Cursor to write code using the SDK.
+
+## Installation
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(polymarket
+    GIT_REPOSITORY https://github.com/Wammero/polymarket-sdk-cpp.git
+    GIT_TAG main)
+FetchContent_MakeAvailable(polymarket)
+target_link_libraries(your_app PRIVATE polymarket)
+```
+
+Requires: C++23 (GCC 13+, Clang 17+), OpenSSL, libcurl, CMake 3.21+.
+
+---
+
+## GammaClient — Public Market Data
+
+```cpp
+#include <polymarket/gamma/gamma_client.hpp>
+GammaClient gamma;                          // default: gamma-api.polymarket.com
+GammaClient gamma("https://custom-url");    // custom host
+```
+
+### Markets
+
+```cpp
+MarketsFilter f;
+f.limit = 10;          // max results per page (up to 500)
+f.active = true;       // only active markets
+f.closed = false;
+f.order = "volume";    // sort field: volume, liquidity, start_date, end_date
+f.ascending = false;   // descending
+f.tag_id = "1";        // filter by tag (e.g., "1" = Sports)
+
+auto result = gamma.get_markets(f);         // -> Result<ArenaResult<vector<GammaMarket>>>
+auto market = gamma.get_market("id");       // by ID
+auto market = gamma.get_market_by_slug("slug");
+```
+
+### GammaMarket fields
+
+String fields are `string_view` backed by arena — valid while `ArenaResult` is alive.
+
+```
+question, slug, id, condition_id, outcomes, outcome_prices, clob_token_ids,
+start_date, end_date, image, icon, description, category,
+sports_market_type, game_start_time
+
+volume_num (double), liquidity_num (double), spread, best_bid, best_ask,
+volume_24hr, volume_1wk, volume_1mo, volume_1yr,
+order_price_min_tick_size (double)
+
+active(), closed(), neg_risk(), accepting_orders(), enable_order_book()
+```
+
+### Events
+
+```cpp
+EventsFilter f;
+f.limit = 5; f.active = true;
+auto events = gamma.get_events(f);    // -> Result<ArenaResult<vector<GammaEvent>>>
+// GammaEvent has: id, title, slug, ticker, volume, liquidity, markets (vector<GammaMarket>)
+```
+
+### Tags, Series, Teams
+
+```cpp
+auto tags   = gamma.get_tags();       // -> Result<ArenaResult<vector<GammaTag>>>
+auto series = gamma.get_series(f);    // -> Result<ArenaResult<vector<GammaSeries>>>
+auto teams  = gamma.get_teams(f);     // -> Result<ArenaResult<vector<GammaTeam>>>
+```
+
+### Streaming (no memory accumulation)
+
+```cpp
+gamma.for_each_market(filter, [](const GammaMarket& m) {
+    printf("%.*s\n", (int)m.question.size(), m.question.data());
+}, /*limit_per_page=*/100, /*delay_ms=*/0, /*max_pages=*/5);
+```
+
+### Filtered fetch (auto-pagination + predicate)
+
+```cpp
+auto result = gamma.get_markets_where(filter, [](const GammaMarket& m) {
+    return m.volume_num > 1000000;
+});
+// Also: gamma.get_events_where(filter, predicate)
+```
+
+### Get all markets
+
+```cpp
+auto all = gamma.get_all_markets(filter);  // fetches all pages into one vector
+```
+
+---
+
+## ClobClient — Public CLOB Endpoints
+
+```cpp
+#include <polymarket/clob/clob_client.hpp>
+ClobClient clob;
+```
+
+### Health & Time
+
+```cpp
+auto ok = clob.ok();                          // -> Result<string> ("OK")
+auto ts = clob.server_time();                 // -> Result<string> (unix timestamp)
+```
+
+### Single-token queries
+
+```cpp
+auto book   = clob.book(token_id);           // -> Result<OrderBookSummary>
+auto mid    = clob.midpoint(token_id);        // -> Result<MidpointResponse>  {mid: "0.65"}
+auto spread = clob.spread(token_id);          // -> Result<SpreadResponse>    {spread: "0.02"}
+auto ltp    = clob.last_trade_price(token_id);// -> Result<LastTradePriceResponse>
+auto price  = clob.price(token_id, Side::Buy);// -> Result<PriceResponse>
+auto ts     = clob.tick_size(token_id);       // -> Result<TickSizeResponse>  {minimum_tick_size: 0.01}  CACHED
+auto nr     = clob.neg_risk(token_id);        // -> Result<NegRiskResponse>   {neg_risk: false}          CACHED
+auto fr     = clob.fee_rate(token_id);        // -> Result<FeeRateResponse>   {base_fee: 0}              CACHED
+clob.clear_cache();                           // invalidate tick/neg_risk/fee caches
+```
+
+### Markets (cursor-based pagination)
+
+```cpp
+auto page = clob.get_markets();               // -> Result<Page<ClobMarket>>
+auto page2 = clob.get_markets(page->next_cursor);
+auto market = clob.get_market(condition_id);  // single market
+// Also: get_sampling_markets(), get_simplified_markets(), get_sampling_simplified_markets()
+```
+
+### Price history
+
+```cpp
+auto hist = clob.price_history(token_id, PriceHistoryInterval::OneDay);
+// Intervals: OneMinute, FiveMinutes, OneHour, SixHours, OneDay, OneWeek, OneMonth, Max
+```
+
+### Batch queries
+
+```cpp
+auto mids = clob.midpoints({"token1", "token2"});  // -> map<string,string>
+auto sprs = clob.spreads({"token1", "token2"});
+auto bks  = clob.books({"token1", "token2"});       // -> vector<OrderBookSummary>
+auto ltps = clob.last_trades_prices({"token1", "token2"});
+auto prs  = clob.prices({{"token1", Side::Buy}, {"token2", Side::Sell}});  // raw JSON
+auto all  = clob.all_prices();                // -> all token prices (raw JSON)
+```
+
+### API Key Management (L1 auth)
+
+```cpp
+auto creds = clob.derive_api_key(signer);     // -> Result<Credentials>
+auto creds = clob.create_api_key(signer);     // -> Result<Credentials>
+auto creds = clob.create_or_derive_api_key(signer);  // try derive, fallback to create
+// Credentials: { apiKey, secret, passphrase }
+```
+
+---
+
+## AuthenticatedClobClient — Trading
+
+Extends `ClobClient` with L2 HMAC-signed endpoints.
+
+```cpp
+#include <polymarket/clob/authenticated_client.hpp>
+
+Signer signer("0xprivate_key_hex");
+Credentials creds{api_key, secret, passphrase};  // from derive_api_key / create_api_key
+AuthenticatedClobClient clob(signer, creds,
+    "0xYourProxyWalletAddress");  // proxy wallet from polymarket.com profile
+// chain_id=137 (Polygon) by default
+```
+
+### Build + place order
+
+```cpp
+auto order = clob.build_order(token_id, "0.55", "100", Side::Buy,
+    OrderType::GTC,   // GTC, GTD, FOK, FAK
+    0);               // expiration (unix secs, 0 = never, use for GTD)
+// Automatically fetches tick_size, neg_risk, fee_rate (cached).
+// Uses PolyGnosisSafe signature type + proxy address as funder.
+// Returns Result<SignedOrder> — ready to post.
+
+auto result = clob.place_order(*order);     // -> Result<PostOrderResponse>
+// result->success, result->orderID, result->status, result->errorMsg
+// result->makingAmount, result->takingAmount, result->transactionHashes, result->tradeIds
+
+// Batch place
+auto results = clob.place_orders({*order1, *order2});  // -> Result<vector<PostOrderResponse>>
+```
+
+### Cancel orders
+
+```cpp
+clob.cancel_order("order-id");              // -> Result<CancelOrdersResponse>
+clob.cancel_orders({"id1", "id2"});         // batch
+clob.cancel_all();                          // all open orders
+// CancelOrdersResponse: { canceled: vector<string>, not_canceled: map<string,string> }
+```
+
+### Portfolio queries
+
+```cpp
+auto orders = clob.get_orders();            // -> Result<Page<OpenOrderResponse>>
+auto orders = clob.get_orders("", market_id, asset_id);  // filtered
+auto order  = clob.get_order("order-id");   // single
+auto trades = clob.get_trades();            // -> Result<Page<TradeResponseClob>>
+auto bal    = clob.balance_allowance();     // -> Result<BalanceAllowanceResponse>
+```
+
+---
+
+## DataClient — Historical Data
+
+```cpp
+#include <polymarket/data/data_client.hpp>
+DataClient data;
+```
+
+```cpp
+auto health = data.health();                          // -> Result<string>
+auto lb  = data.leaderboard(10);                      // -> Result<vector<LeaderboardEntry>>
+auto lb  = data.leaderboard({}, {}, wallet, "ALL");   // PnL for specific wallet (timePeriod: ALL, 1D, 7D, 30D)
+auto pos = data.positions(wallet, cond_id, 10);       // -> Result<vector<Position>>
+auto cp  = data.closed_positions(wallet, 10);         // -> Result<vector<ClosedPosition>>
+auto tr  = data.trades({}, cond_id, {}, 10);          // -> Result<vector<DataTrade>>
+auto act = data.activity(wallet, 10);                 // -> Result<vector<Activity>>
+auto hld = data.holders(cond_id, 0, 10);              // -> Result<vector<TokenHolders>>
+auto oi  = data.open_interest(cond_id);               // -> Result<vector<OpenInterest>>
+auto trd = data.traded(wallet);                       // -> Result<Traded>  {traded: 42}
+auto val = data.value(wallet);                        // -> Result<vector<PortfolioValue>>
+auto lv  = data.live_volume(event_id);                // -> Result<vector<LiveVolume>>
+auto blb = data.builder_leaderboard(10);              // -> Result<vector<BuilderLeaderboardEntry>>
+auto bvl = data.builder_volume(builder, start, end);  // -> Result<vector<BuilderVolumeEntry>>
+```
+
+---
+
+## WsClient — Real-time WebSocket
+
+```cpp
+#include <polymarket/ws/ws_client.hpp>
+WsClient ws;   // default: wss://ws-subscriptions-clob.polymarket.com/ws/market
+```
+
+### Typed callbacks (recommended)
+
+```cpp
+ws.on_book([](WsBookUpdate b) {
+    // b.bids, b.asks — vector<OrderBookLevel> {price, size}
+    // b.asset_id, b.market, b.timestamp, b.hash
+});
+ws.on_price([](WsPriceChange p) { /* p.price_changes — vector of level updates */ });
+ws.on_trade([](WsLastTradePrice t) { /* t.price, t.side, t.size, t.asset_id */ });
+ws.on_tick_size([](WsTickSizeChange t) { /* t.old_tick_size, t.new_tick_size */ });
+ws.on_best_bid_ask([](WsBestBidAsk b) { /* b.best_bid, b.best_ask, b.spread */ });
+ws.on_new_market([](WsNewMarket m) { /* m.question, m.assets_ids */ });
+ws.on_market_resolved([](WsMarketResolved m) { /* m.winning_outcome */ });
+ws.on_user_trade([](WsTradeMessage t) { /* authenticated user trades */ });
+ws.on_user_order([](WsOrderMessage o) { /* authenticated user orders */ });
+```
+
+### Generic + raw callbacks
+
+```cpp
+ws.on_message([](WsMessage msg) { std::visit([](auto& m) { ... }, msg); });
+ws.on_raw_message([](const std::string& json) { log(json); });
+```
+
+### Lifecycle
+
+```cpp
+ws.on_connect([]() { printf("connected\n"); });
+ws.on_disconnect([](uint16_t code, const std::string& reason) { ... });
+ws.on_error([](const std::string& reason) { ... });
+```
+
+### Subscribe + connect
+
+```cpp
+ws.subscribe({"token_id_1", "token_id_2"});   // market data
+ws.unsubscribe({"token_id_1"});
+ws.subscribe_user(api_key, secret, passphrase); // user channel (needs WS_USER_URL)
+ws.connect();    // non-blocking, background epoll/kqueue thread
+ws.close();      // stop and join background thread
+ws.connected();  // bool
+```
+
+### Config
+
+```cpp
+WsClient ws(WsClient::Config{
+    .url = std::string(WS_MARKET_URL),  // or WS_USER_URL for authenticated
+    .ping_interval_sec = 5,
+    .pong_timeout_sec = 15,
+    .auto_reconnect = true,
+    .min_reconnect_wait_ms = 1000,
+    .max_reconnect_wait_ms = 30000,
+    .max_reconnect_attempts = 0,  // 0 = unlimited
+});
+```
+
+### Orderbook sort order
+
+Book snapshots: bids ascending (best = back()), asks descending (best = back()).
+Use `std::map<double,double>` for clean price-level management — see examples/05.
+
+---
+
+## RtdsClient — Live Trade Feed
+
+Real-time executed trades from `wss://ws-live-data.polymarket.com`.
+Different from CLOB WS (orderbook). Only TypeScript SDK has this; we're the first C++/Rust/Python to implement it.
+
+```cpp
+#include <polymarket/rtds/rtds_client.hpp>
+
+RtdsClient rtds;
+
+rtds.on_trade([](RtdsTrade t) {
+    double volume = t.price * t.size;
+    printf("%s %s $%.0f on \"%s\" by %s\n",
+        t.side.c_str(), t.outcome.c_str(), volume,
+        t.title.c_str(), t.proxyWallet.c_str());
+});
+
+rtds.on_connect([]() { printf("Connected to live feed\n"); });
+rtds.on_error([](const std::string& err) { printf("Error: %s\n", err.c_str()); });
+
+rtds.connect();  // auto-subscribes to trades on connect
+```
+
+### RtdsTrade fields
+
+```
+asset           — token ID
+slug            — market slug
+title           — market question ("Will BTC hit $100k?")
+outcome         — "Yes" or "No"
+price           — execution price (0.0–1.0)
+size            — number of shares
+side            — "BUY" or "SELL"
+proxyWallet     — trader's proxy wallet address
+transactionHash — Polygon tx hash
+timestamp       — unix timestamp
+pseudonym       — trader name (optional)
+conditionId     — market condition ID (optional)
+eventSlug       — parent event slug (optional)
+```
+
+### Config
+
+```cpp
+RtdsClient rtds(RtdsClient::Config{
+    .url = "wss://ws-live-data.polymarket.com",
+    .auto_reconnect = true,
+    .min_reconnect_wait_ms = 1000,
+    .max_reconnect_wait_ms = 30000,
+});
+```
+
+---
+
+## RfqClient — Request-for-Quote
+
+OTC block trading without orderbook impact.
+
+```cpp
+#include <polymarket/rfq/rfq_client.hpp>
+Signer signer("0xprivate_key...");
+RfqClient rfq(signer, {api_key, secret, passphrase});
+```
+
+```cpp
+auto req  = rfq.create_request(CreateRfqRequest{...});  // -> requestId
+auto reqs = rfq.get_requests("active", 10);
+rfq.cancel_request(request_id);
+
+auto quote = rfq.create_quote(CreateQuoteRequest{...}); // -> quoteId
+auto quotes = rfq.get_requester_quotes(10);
+auto best  = rfq.get_best_quote(request_id);
+rfq.cancel_quote(quote_id);
+
+rfq.accept_quote(accept_req);    // requester signs order
+rfq.approve_order(approve_req);  // quoter signs order, trade executes
+
+auto cfg = rfq.get_config();     // RFQ configuration
+```
+
+---
+
+## Crypto
+
+### Keccak-256
+
+```cpp
+#include <polymarket/crypto/keccak256.hpp>
+Hash256 h = keccak256("hello");              // Ethereum keccak (NOT SHA-3)
+Hash256 h = keccak256(data_ptr, data_len);
+std::string hex = to_hex(h);                 // 64 lowercase hex chars
+std::string hex = to_hex_0x(h);              // 0x-prefixed
+Hash256 h = from_hex("0xabcdef...");         // parse hex string
+```
+
+### Signer
+
+```cpp
+#include <polymarket/crypto/signer.hpp>
+Signer signer("0xprivate_key_hex");          // throws on invalid key (e.g. zero)
+std::string addr = signer.address_hex();     // 0x-prefixed EIP-55 checksum
+Address20 raw = signer.address();            // 20 bytes
+Signature65 sig = signer.sign(hash256);      // r[32]+s[32]+v[1]
+std::string hex = signer.sign_hex(hash256);  // 0x + 130 hex chars
+// Key is zeroed on destruction and move (OPENSSL_cleanse)
+```
+
+### HMAC-SHA256
+
+```cpp
+#include <polymarket/crypto/hmac.hpp>
+auto sig = poly_hmac_sign(secret_b64url, message);  // one-shot convenience
+HmacCtx ctx; ctx.set_key(key, len);                  // reusable (~175ns/sign)
+Hash256 mac = ctx.sign(data, len);
+std::string b64 = base64url_encode(mac);
+std::string raw = base64url_decode(b64_input);
+```
+
+### EIP-712
+
+```cpp
+#include <polymarket/crypto/eip712.hpp>
+auto domain = eip712_domain_separator(name, version, chain_id);
+auto domain = eip712_domain_separator(name, version, chain_id, contract_addr_20);
+auto hash = eip712_hash(domain_separator, struct_hash);
+```
+
+### Order Builder
+
+```cpp
+#include <polymarket/order/order_builder.hpp>
+
+// Exact decimal math (no floating point)
+Decimal price = Decimal::from_str("0.55");   // {mantissa=55, scale=2}
+Decimal size  = Decimal::from_str("100.0");
+int64_t usdc  = (size * price).trunc(4).to_usdc();  // 55000000
+
+// Build order
+Order order = build_limit_order(signer, token_id, "0.55", "100.0",
+    Side::Buy, "0.01",          // tick_size
+    fee_rate_bps, nonce,
+    SignatureType::PolyGnosisSafe, &proxy_address);
+
+// Sign order (EIP-712 with chain-specific exchange contract)
+std::string sig = sign_order(signer, order, chain_id, neg_risk);
+
+// Salt is generated via OS CSPRNG (std::random_device), masked to 53 bits
+uint64_t salt = generate_salt();
+```
+
+---
+
+## Error Handling
+
+All SDK methods return `Result<T>` = `std::expected<T, Error>`.
+
+```cpp
+auto result = clob.book(token_id);
+if (result) {
+    auto& book = *result;
+    // use book.bids, book.asks
+} else {
+    auto& err = result.error();
+    err.kind();          // ErrorKind: Status, Validation, Internal, WebSocket, Geoblock, Synchronization
+    err.message();       // human-readable
+    err.status_code();   // HTTP status (if kind == Status)
+    err.is_retryable();  // true for Internal, WebSocket (transient)
+    err.is_not_found();  // HTTP 404
+    err.is_rate_limited(); // HTTP 429
+    err.is_unauthorized(); // HTTP 401
+}
+```
+
+---
+
+## Configuration Constants
+
+```cpp
+#include <polymarket/config.hpp>
+CLOB_API_URL   // "https://clob.polymarket.com"
+GAMMA_API_URL  // "https://gamma-api.polymarket.com"
+DATA_API_URL   // "https://data-api.polymarket.com"
+WS_MARKET_URL  // "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+WS_USER_URL    // "wss://ws-subscriptions-clob.polymarket.com/ws/user"
+
+auto cfg = contract_config(ChainId::Polygon, neg_risk);  // exchange, collateral, conditional_tokens
+auto wcfg = wallet_config(ChainId::Polygon);              // proxy_factory, safe_factory
+```
+
+---
+
+## Examples
+
+8 runnable examples in `examples/`:
+
+| # | File | What it demonstrates |
+|---|------|---------------------|
+| 01 | `01_gamma_markets.cpp` | Market/event lookup, filters, pagination, batch fetch, tags |
+| 02 | `02_gamma_streaming.cpp` | `get_all_markets()`, `for_each_market()`, `get_markets_where()` |
+| 03 | `03_clob_public.cpp` | Orderbook, all price endpoints, batch queries, price history, market browse |
+| 04 | `04_data_api.cpp` | Leaderboard, positions, trades, activity, open interest, builder stats |
+| 05 | `05_websocket_market.cpp` | Live book maintenance with `std::map`, price deltas, trade updates |
+| 06 | `06_credentials.cpp` | Derive API key from private key, create-or-derive flow |
+| 07 | `07_order_placement.cpp` | GTC/GTD/FOK/FAK orders, batch placement, cancel single/batch/all |
+| 08 | `08_whale_tracker.cpp` | Live RTDS trade feed, whale detection, wallet PnL lookup |
+
+Run after building:
+
+```bash
+./build/examples/01_gamma_markets
+./build/examples/03_clob_public
+./build/examples/06_credentials   # needs POLYMARKET_PRIVATE_KEY env var
+./build/examples/07_order_placement  # needs credentials
+./build/examples/08_whale_tracker    # live trade feed, Ctrl+C to stop
+```
+
+---
+
+## Performance vs Other SDKs
+
+Benchmarked with identical real API fixtures (`bench/fixtures/`):
+
+| Operation | C++ | Rust | Python | Node.js |
+|---|---|---|---|---|
+| Keccak-256 | 210 ns | 290 ns | 3,700 ns | — |
+| HMAC-SHA256 | 170 ns | 150 ns | 1,700 ns | 1,700 ns |
+| secp256k1 ECDSA | 18 us | 51 us | 3,313 us | — |
+| JSON book (3.6 KB) | 3.4 us | 27 us | 20 us | 16 us |
+| JSON markets (1.8 MB) | 1,583 us | 5,976 us | 6,472 us | 2,829 us |
+| Order build+sign | 23 us | — | — | — |
+
+---
+
+## Build & Test
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+
+# Unit tests (468 cases, no network)
+ctest --test-dir build -R "^(crypto|auth|order|error|query_params|json_parse|containers|config|enums)$"
+
+# Integration tests (needs Python 3, starts mock server automatically)
+ctest --test-dir build -R "^api$"
+```
+
+CMake options:
+- `POLYMARKET_ENABLE_WS` (ON) — WebSocket support
+- `POLYMARKET_ENABLE_MIMALLOC` (ON) — mimalloc global allocator
+- `POLYMARKET_ENABLE_LTO` (OFF) — Link-Time Optimization
+- `POLYMARKET_ENABLE_ASAN` (OFF) — Address Sanitizer
+- `POLYMARKET_ENABLE_TSAN` (OFF) — Thread Sanitizer
+- `POLYMARKET_BUILD_TESTS` (ON at top-level) — build tests
+- `POLYMARKET_BUILD_BENCH` (ON at top-level) — build benchmarks
+- `POLYMARKET_BUILD_EXAMPLES` (ON at top-level) — build examples

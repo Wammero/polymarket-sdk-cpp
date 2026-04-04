@@ -1,0 +1,63 @@
+# polymarket-sdk-cpp
+
+> High-performance C++23 SDK for Polymarket prediction markets. Covers Gamma, CLOB, Data, WebSocket APIs plus crypto/auth/order signing.
+
+Header-only except WebSocket (uSockets). Dependencies managed via CMake FetchContent.
+
+Key libraries: simdjson (Gamma parsing), Glaze (CLOB/Data/WS parsing), ethash/keccak (hashing), bitcoin-core/secp256k1 (signing), OpenSSL (HMAC/TLS), libcurl (HTTP), uSockets (WebSocket epoll).
+
+## Docs
+
+- [README](README.md): Installation, quick start, build, test coverage
+- [Full API Reference](llms-full.txt): Every class, method, type — for AI agents
+- [Getting Started](docs/getting-started.md): First program, error handling
+- [Gamma API](docs/gamma-api.md): Markets, events, streaming, memory model
+- [CLOB API](docs/clob-api.md): Orderbook, prices, trading
+- [Data API](docs/data-api.md): Positions, trades, leaderboard
+- [WebSocket](docs/websocket.md): Real-time orderbook streaming, callbacks, reconnection
+- [RTDS](docs/rtds.md): Live trade feed, whale tracking, copy trading
+- [Authentication](docs/auth.md): L1/L2 auth, order signing
+- [RFQ](docs/rfq.md): Request-for-Quote OTC trading
+
+## API Clients
+
+- [GammaClient](include/polymarket/gamma/gamma_client.hpp): Public market data — markets, events, tags, series, teams. simdjson + arena allocator.
+- [ClobClient](include/polymarket/clob/clob_client.hpp): Public CLOB — orderbook, prices, spreads, tick sizes, fee rates. Glaze JSON.
+- [AuthenticatedClobClient](include/polymarket/clob/authenticated_client.hpp): Trading — place/cancel orders, get orders/trades, balance. L2 HMAC auth.
+- [DataClient](include/polymarket/data/data_client.hpp): Positions, trades, leaderboard, activity, holders. Glaze JSON.
+- [WsClient](include/polymarket/ws/ws_client.hpp): Real-time WebSocket — book updates, price changes, trades. Custom uSockets transport.
+- [RtdsClient](include/polymarket/rtds/rtds_client.hpp): Live trade feed (ws-live-data.polymarket.com) — whale tracking, copy trading. First non-TypeScript implementation.
+- [RfqClient](include/polymarket/rfq/rfq_client.hpp): Request-for-Quote — 11 endpoints for OTC block trading.
+
+## Crypto & Auth
+
+- [keccak256](include/polymarket/crypto/keccak256.hpp): Ethereum Keccak-256 hash (ethash/chfast).
+- [Signer](include/polymarket/crypto/signer.hpp): secp256k1 ECDSA sign + Ethereum address derivation. Key zeroed on destruction.
+- [HMAC](include/polymarket/crypto/hmac.hpp): HMAC-SHA256 with reusable context + base64url encode/decode.
+- [EIP-712](include/polymarket/crypto/eip712.hpp): Typed data hashing — domain separator, ClobAuth struct.
+- [L1 Auth](include/polymarket/auth/l1_auth.hpp): EIP-712 wallet signature for API key derivation.
+- [L2 Auth](include/polymarket/auth/l2_auth.hpp): HMAC-signed headers for every authenticated request.
+- [Order Builder](include/polymarket/order/order_builder.hpp): Exact decimal math, order struct, EIP-712 signing. CSPRNG salt (53-bit).
+
+## Examples
+
+8 runnable examples covering all APIs:
+
+- [01_gamma_markets](examples/01_gamma_markets.cpp): Market lookup, events, pagination, batch fetch, tags
+- [02_gamma_streaming](examples/02_gamma_streaming.cpp): Auto-pagination, streaming callbacks, predicate filtering
+- [03_clob_public](examples/03_clob_public.cpp): Orderbook, prices, spreads, batch queries, price history
+- [04_data_api](examples/04_data_api.cpp): Leaderboard, positions, trades, activity, open interest
+- [05_websocket_market](examples/05_websocket_market.cpp): Real-time book/price/trade streaming
+- [06_credentials](examples/06_credentials.cpp): Derive API credentials from private key
+- [07_order_placement](examples/07_order_placement.cpp): GTC/GTD/FOK orders, batch placement, cancellation
+- [08_whale_tracker](examples/08_whale_tracker.cpp): Live trade feed whale detection (RTDS + Data API)
+
+## Types
+
+- [Enums](include/polymarket/types/enums.hpp): Side, OrderType, SignatureType, ChainId, TickSize, PriceHistoryInterval
+- [API types](include/polymarket/types/api.hpp): PostOrderResponse, CancelOrdersResponse, Page<T>, Credentials, etc.
+- [Market types](include/polymarket/types/market.hpp): ClobMarket, ClobToken, SimplifiedMarket, OrderBookSummary
+- [Data types](include/polymarket/types/data.hpp): Position, DataTrade, LeaderboardEntry, Activity, etc.
+- [Gamma types](include/polymarket/types/gamma.hpp): GammaMarket, GammaEvent, GammaTag
+- [WS types](include/polymarket/types/ws.hpp): WsBookUpdate, WsPriceChange, WsLastTradePrice, etc.
+- [Core](include/polymarket/core/): Arena (bump allocator), FixedStr<N> (inline string), SmallVector<T,N>
