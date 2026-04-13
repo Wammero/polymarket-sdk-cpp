@@ -15,3 +15,7 @@ target_include_directories(bench_glaze PRIVATE ${NANOBENCH_INCLUDE_DIR})
 add_executable(bench_gamma_glaze bench_gamma_glaze.cpp)
 target_link_libraries(bench_gamma_glaze PRIVATE polymarket glaze::glaze)
 target_include_directories(bench_gamma_glaze PRIVATE ${NANOBENCH_INCLUDE_DIR})
+
+add_executable(bench_ws_parse bench_ws_parse.cpp)
+target_link_libraries(bench_ws_parse PRIVATE polymarket glaze::glaze simdjson)
+target_include_directories(bench_ws_parse PRIVATE ${NANOBENCH_INCLUDE_DIR})
