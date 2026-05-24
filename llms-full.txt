@@ -180,22 +180,37 @@ AuthenticatedClobClient clob(signer, creds,
 // chain_id=137 (Polygon) by default
 ```
 
-### Build + place order
+### Build + place order — V2 (default, pUSD exchange, EIP-712 domain "2")
+
+```cpp
+AuthenticatedClobClient clob(signer, creds, proxy_wallet,
+    137, std::string(CLOB_V2_API_URL));
+
+auto order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy,
+    OrderType::GTC,             // GTC, GTD, FOK, FAK
+    /*expiration=*/0,
+    /*builder_code=*/nullptr,   // optional 32-byte builder attribution
+    /*metadata=*/nullptr,
+    /*post_only=*/false,
+    /*defer_exec=*/false);
+auto result = clob.place_order_v2(*order);  // -> Result<PostOrderResponse>
+
+// V2-only endpoint:
+clob.cancel_market_orders();                // cancel all open market orders
+
+// Probe protocol on first call:
+if (clob.is_v2()) { /* server is V2 */ }
+auto v = clob.get_protocol_version();       // -> Result<uint32_t> (1 or 2)
+```
+
+### Build + place order — V1 (legacy, USDC.e exchange, EIP-712 domain "1")
 
 ```cpp
 auto order = clob.build_order(token_id, "0.55", "100", Side::Buy,
     OrderType::GTC,   // GTC, GTD, FOK, FAK
     0);               // expiration (unix secs, 0 = never, use for GTD)
-// Automatically fetches tick_size, neg_risk, fee_rate (cached).
-// Uses PolyGnosisSafe signature type + proxy address as funder.
-// Returns Result<SignedOrder> — ready to post.
-
 auto result = clob.place_order(*order);     // -> Result<PostOrderResponse>
-// result->success, result->orderID, result->status, result->errorMsg
-// result->makingAmount, result->takingAmount, result->transactionHashes, result->tradeIds
-
-// Batch place
-auto results = clob.place_orders({*order1, *order2});  // -> Result<vector<PostOrderResponse>>
+auto results = clob.place_orders({*order1, *order2});  // batch
 ```
 
 ### Cancel orders
@@ -453,16 +468,24 @@ Decimal price = Decimal::from_str("0.55");   // {mantissa=55, scale=2}
 Decimal size  = Decimal::from_str("100.0");
 int64_t usdc  = (size * price).trunc(4).to_usdc();  // 55000000
 
-// Build order
+// --- V1 (legacy, USDC.e exchange, EIP-712 domain "1") ---
 Order order = build_limit_order(signer, token_id, "0.55", "100.0",
-    Side::Buy, "0.01",          // tick_size
+    Side::Buy, "0.01",
     fee_rate_bps, nonce,
     SignatureType::PolyGnosisSafe, &proxy_address);
-
-// Sign order (EIP-712 with chain-specific exchange contract)
 std::string sig = sign_order(signer, order, chain_id, neg_risk);
 
-// Salt is generated via OS CSPRNG (std::random_device), masked to 53 bits
+// --- V2 (pUSD exchange, EIP-712 domain "2") ---
+// 11 signed fields: salt, maker, signer, tokenId, makerAmount, takerAmount,
+// side, signatureType, timestamp, metadata, builder.
+// (taker, expiration ride wire JSON but are NOT in the signed hash.)
+OrderV2 v2 = build_limit_order_v2(signer, token_id, "0.55", "100.0",
+    Side::Buy, "0.01",
+    SignatureType::PolyGnosisSafe, &proxy_address,
+    /*builder_code=*/nullptr, /*metadata=*/nullptr);
+std::string sig_v2 = sign_order_v2(signer, v2, chain_id, neg_risk);
+
+// Salt: OS CSPRNG (std::random_device), masked to 53 bits for IEEE 754
 uint64_t salt = generate_salt();
 ```
 
@@ -495,21 +518,32 @@ if (result) {
 
 ```cpp
 #include <polymarket/config.hpp>
-CLOB_API_URL   // "https://clob.polymarket.com"
-GAMMA_API_URL  // "https://gamma-api.polymarket.com"
-DATA_API_URL   // "https://data-api.polymarket.com"
-WS_MARKET_URL  // "wss://ws-subscriptions-clob.polymarket.com/ws/market"
-WS_USER_URL    // "wss://ws-subscriptions-clob.polymarket.com/ws/user"
+CLOB_API_URL      // "https://clob.polymarket.com"      (now serves V2)
+CLOB_V2_API_URL   // "https://clob-v2.polymarket.com"   (301-redirects to above)
+GAMMA_API_URL     // "https://gamma-api.polymarket.com"
+DATA_API_URL      // "https://data-api.polymarket.com"
+WS_MARKET_URL     // "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+WS_USER_URL       // "wss://ws-subscriptions-clob.polymarket.com/ws/user"
 
-auto cfg = contract_config(ChainId::Polygon, neg_risk);  // exchange, collateral, conditional_tokens
-auto wcfg = wallet_config(ChainId::Polygon);              // proxy_factory, safe_factory
+ORDER_PROTOCOL_NAME       // "Polymarket CTF Exchange"  (same V1 + V2)
+ORDER_PROTOCOL_VERSION    // "1"                        (V1 EIP-712 domain)
+ORDER_PROTOCOL_VERSION_V2 // "2"                        (V2 EIP-712 domain)
+
+POLYGON_EXCHANGE          // "0x4bFb…982E"   V1
+POLYGON_EXCHANGE_V2       // "0xE111…996B"   V2 (same on Amoy)
+POLYGON_NEG_RISK_EXCHANGE_V2 // "0xe222…0F59" V2 neg-risk (same on Amoy)
+POLYGON_PUSD              // "0xC011a7E1…E82DFB"  V2 collateral (same on Amoy)
+
+auto cfg    = contract_config(ChainId::Polygon, neg_risk);     // V1: USDC.e + V1 exchange
+auto cfg_v2 = contract_config_v2(ChainId::Polygon, neg_risk);  // V2: pUSD + V2 exchange
+auto wcfg   = wallet_config(ChainId::Polygon);                 // proxy_factory, safe_factory
 ```
 
 ---
 
 ## Examples
 
-8 runnable examples in `examples/`:
+10 runnable examples in `examples/`:
 
 | # | File | What it demonstrates |
 |---|------|---------------------|
@@ -519,8 +553,10 @@ auto wcfg = wallet_config(ChainId::Polygon);              // proxy_factory, safe
 | 04 | `04_data_api.cpp` | Leaderboard, positions, trades, activity, open interest, builder stats |
 | 05 | `05_websocket_market.cpp` | Live book maintenance with `std::map`, price deltas, trade updates |
 | 06 | `06_credentials.cpp` | Derive API key from private key, create-or-derive flow |
-| 07 | `07_order_placement.cpp` | GTC/GTD/FOK/FAK orders, batch placement, cancel single/batch/all |
+| 07 | `07_order_placement.cpp` | V1 GTC/GTD/FOK/FAK orders, batch placement, cancel single/batch/all |
 | 08 | `08_whale_tracker.cpp` | Live RTDS trade feed, whale detection, wallet PnL lookup |
+| 09 | `09_clob_v2_order_placement.cpp` | V2 build/sign/place + cancel + optional builder attribution |
+| 10 | `10_protocol_detection.cpp` | `GET /version` probe + cached `is_v2()` |
 
 Run after building:
 

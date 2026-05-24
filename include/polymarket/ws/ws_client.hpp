@@ -72,6 +72,10 @@ public:
         int  min_reconnect_wait_ms  = 1000;
         int  max_reconnect_wait_ms  = 30000;
         int  max_reconnect_attempts = 0;   // 0 = unlimited
+
+        /// V2 server gates `new_market`/`market_resolved`/`best_bid_ask` events
+        /// behind this flag — callbacks alone do not opt you in.
+        bool custom_feature_enabled = false;
     };
 
     WsClient();

@@ -53,6 +53,39 @@ jobs:
       - name: Integration tests
         run: ctest --test-dir build -R "^(api|ws)$" --output-on-failure
 
+  build-clang:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache CMake build
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-clang-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake clang libssl-dev libcurl4-openssl-dev python3
+
+      - name: Configure
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DPOLYMARKET_BUILD_BENCH=OFF \
+            -DPOLYMARKET_ENABLE_MIMALLOC=OFF
+
+      - name: Build
+        run: cmake --build build -j$(nproc)
+
+      - name: Unit tests
+        run: ctest --test-dir build -R "^(crypto|auth|order|error|query_params|json_parse|containers|config|enums|rtds)$" --output-on-failure
+
+      - name: Integration tests
+        run: ctest --test-dir build -R "^(api|ws)$" --output-on-failure
+
   build-macos:
     runs-on: macos-14
     steps:
@@ -151,7 +184,14 @@ jobs:
         run: cmake --build build -j$(nproc)
 
       - name: Unit tests
-        run: ctest --test-dir build -R "^(crypto|auth|order|error|query_params|json_parse|containers|config|enums|rtds)$" --output-on-failure
+        # setarch -R lowers ASLR randomness — TSan hits "unexpected memory mapping"
+        # on stock kernels otherwise.
+        run: |
+          if [ "${{ matrix.sanitizer }}" = "tsan" ]; then
+            setarch x86_64 -R ctest --test-dir build -R "^(crypto|auth|order|error|query_params|json_parse|containers|config|enums|rtds)$" --output-on-failure
+          else
+            ctest --test-dir build -R "^(crypto|auth|order|error|query_params|json_parse|containers|config|enums|rtds)$" --output-on-failure
+          fi
 
   coverage:
     runs-on: ubuntu-24.04

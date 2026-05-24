@@ -39,6 +39,14 @@ TEST_CASE("to_string SignatureType all variants", "[enums][sig_type]") {
     REQUIRE(std::string_view(to_string(SignatureType::EOA)) == "EOA");
     REQUIRE(std::string_view(to_string(SignatureType::PolyProxy)) == "POLY_PROXY");
     REQUIRE(std::string_view(to_string(SignatureType::PolyGnosisSafe)) == "POLY_GNOSIS_SAFE");
+    REQUIRE(std::string_view(to_string(SignatureType::Poly1271)) == "POLY_1271");
+}
+
+TEST_CASE("SignatureType numeric values match on-chain enum", "[enums][sig_type][v2]") {
+    REQUIRE(static_cast<uint8_t>(SignatureType::EOA)            == 0);
+    REQUIRE(static_cast<uint8_t>(SignatureType::PolyProxy)      == 1);
+    REQUIRE(static_cast<uint8_t>(SignatureType::PolyGnosisSafe) == 2);
+    REQUIRE(static_cast<uint8_t>(SignatureType::Poly1271)       == 3);
 }
 
 // ============================================================

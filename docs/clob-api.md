@@ -84,7 +84,30 @@ auto bks  = clob.books({"token1", "token2"});            // vector<OrderBookSumm
 auto ltps = clob.last_trades_prices({"token1", "token2"});
 ```
 
-## Trading (authenticated)
+## Protocol detection (V1 vs V2)
+
+Polymarket runs two CLOB hosts:
+
+| URL | Constant | Protocol |
+|-----|----------|----------|
+| `https://clob.polymarket.com` | `CLOB_API_URL`    | V2 (operational note: serves V2 today) |
+| `https://clob-v2.polymarket.com` | `CLOB_V2_API_URL` | V2 (issues a `301` redirect to the URL above) |
+
+The SDK's libcurl handle follows redirects (`MAXREDIRS=3`) so either URL works.
+The server exposes `GET /version` returning `{"version": 1}` or `{"version": 2}`.
+`ClobClient` caches the result on first call:
+
+```cpp
+ClobClient clob{std::string(CLOB_V2_API_URL)};
+if (clob.is_v2()) printf("V2 (pUSD)\n");
+
+auto v = clob.get_protocol_version();  // Result<uint32_t>: 1 or 2
+```
+
+Cache rules: success or HTTP 404 are cached; transient 5xx / transport errors
+return `Error` so callers can retry without permanently downgrading the client.
+
+## Trading — V2 (recommended, pUSD exchange)
 
 See [Authentication](auth.md) first.
 
@@ -93,22 +116,43 @@ See [Authentication](auth.md) first.
 
 Signer signer("0xprivate_key...");
 AuthenticatedClobClient clob(signer, {api_key, secret, passphrase},
-    "0xYourProxyWalletAddress");  // from polymarket.com profile
+    "0xYourProxyWalletAddress",
+    /*chain_id=*/137,
+    /*host=*/std::string(CLOB_V2_API_URL));
 
-// Build, sign, and place an order in one call
+// Build, sign, and place a V2 order (EIP-712 domain v2)
+auto order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy,
+    OrderType::GTC,           // also: GTD, FOK, FAK
+    /*expiration=*/0,
+    /*builder_code=*/nullptr, // optional 32-byte builder attribution
+    /*metadata=*/nullptr,     // optional 32-byte metadata tag
+    /*post_only=*/false,      // reject if would cross spread
+    /*defer_exec=*/false);    // skip immediate match (rest only)
+auto result = clob.place_order_v2(*order);
+
+if (result) printf("Order placed: %s\n", result->orderID.c_str());
+
+clob.cancel_order(result->orderID);
+clob.cancel_market_orders();   // V2 endpoint — cancel all open market orders
+```
+
+## Trading — V1 (legacy, USDC.e exchange)
+
+V1 contracts remain on-chain. Pin tag `v1.0.0` (or branch `release/v1.x`) if
+you specifically need the V1 wire format.
+
+```cpp
+AuthenticatedClobClient clob(signer, {api_key, secret, passphrase},
+    "0xYourProxyWalletAddress");  // defaults to V1 host
+
 auto order = clob.build_order(token_id, "0.55", "100", Side::Buy,
-    OrderType::GTC);  // also: GTD, FOK, FAK
+    OrderType::GTC);
 auto result = clob.place_order(*order);
 
-if (result && result->success)
-    printf("Order placed: %s\n", result->orderID.c_str());
-
-// Cancel
 clob.cancel_order(result->orderID);
-clob.cancel_orders({"id1", "id2"});  // batch
-clob.cancel_all();                    // all open orders
+clob.cancel_orders({"id1", "id2"});
+clob.cancel_all();
 
-// Query portfolio
 auto orders = clob.get_orders();
 auto trades = clob.get_trades();
 auto balance = clob.balance_allowance();

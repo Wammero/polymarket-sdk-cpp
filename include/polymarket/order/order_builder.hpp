@@ -13,10 +13,12 @@
 #include <polymarket/crypto/keccak256.hpp>
 #include <polymarket/crypto/signer.hpp>
 #include <polymarket/crypto/eip712.hpp>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -116,6 +118,40 @@ struct SignedOrder {
     std::string signature; // 0x-prefixed hex
     OrderType   order_type;
     std::string owner;     // API key UUID
+};
+
+// ============================================================
+// V2 Order (CTF Exchange v2 — pUSD, EIP-712 domain version "2")
+// ============================================================
+// `taker` and `expiration` ride the wire JSON but are NOT in the signed hash.
+
+using Bytes32 = std::array<uint8_t, 32>;
+
+struct OrderV2 {
+    uint64_t    salt;
+    Address20   maker;
+    Address20   signer_addr;
+    std::string token_id;
+    int64_t     maker_amount;
+    int64_t     taker_amount;
+    uint8_t     side;
+    uint8_t     signature_type;
+    uint64_t    timestamp;
+    Bytes32     metadata{};
+    Bytes32     builder{};
+
+    Address20   taker{};
+    uint64_t    expiration = 0;
+};
+
+struct SignedOrderV2 {
+    OrderV2     order;
+    std::string signature;
+    OrderType   order_type;
+    std::string owner;
+
+    bool        defer_exec = false;
+    bool        post_only  = false;
 };
 
 // ============================================================
@@ -294,6 +330,145 @@ inline std::string sign_order(const Signer& signer,
     auto struct_hash = order_struct_hash(order);
     auto hash = eip712_hash(domain_sep, struct_hash);
     return signer.sign_hex(hash);
+}
+
+// ============================================================
+// V2 Order signing
+// ============================================================
+
+inline Hash256 order_struct_hash_v2(const OrderV2& o) {
+    auto type_hash = keccak256(
+        "Order(uint256 salt,address maker,address signer,uint256 tokenId,"
+        "uint256 makerAmount,uint256 takerAmount,uint8 side,uint8 signatureType,"
+        "uint256 timestamp,bytes32 metadata,bytes32 builder)");
+
+    uint8_t buf[12 * 32];
+    std::memset(buf, 0, sizeof(buf));
+    std::memcpy(buf, type_hash.data(), 32);
+
+    auto enc_u64 = [](uint8_t* dst, uint64_t v) {
+        std::memset(dst, 0, 32);
+        for (int i = 0; i < 8; ++i)
+            dst[31 - i] = static_cast<uint8_t>(v >> (i * 8));
+    };
+    auto enc_addr = [](uint8_t* dst, const Address20& a) {
+        std::memset(dst, 0, 32);
+        std::memcpy(dst + 12, a.data(), 20);
+    };
+    auto enc_u8 = [](uint8_t* dst, uint8_t v) {
+        std::memset(dst, 0, 32);
+        dst[31] = v;
+    };
+    auto enc_bytes32 = [](uint8_t* dst, const Bytes32& v) {
+        std::memcpy(dst, v.data(), 32);
+    };
+    auto enc_uint256_str = [](uint8_t* dst, const std::string& s) {
+        std::memset(dst, 0, 32);
+        for (char c : s) {
+            if (c < '0' || c > '9')
+                throw std::invalid_argument("enc_uint256_str: non-digit in token_id");
+            uint16_t carry = 0;
+            for (int i = 31; i >= 0; --i) {
+                uint16_t v = static_cast<uint16_t>(dst[i]) * 10 + carry;
+                dst[i] = static_cast<uint8_t>(v & 0xFF);
+                carry = v >> 8;
+            }
+            uint16_t add = static_cast<uint16_t>(c - '0');
+            for (int i = 31; i >= 0 && add > 0; --i) {
+                uint16_t v = static_cast<uint16_t>(dst[i]) + add;
+                dst[i] = static_cast<uint8_t>(v & 0xFF);
+                add = v >> 8;
+            }
+        }
+    };
+
+    if (o.maker_amount < 0 || o.taker_amount < 0)
+        throw std::invalid_argument("order_struct_hash_v2: negative maker/taker amount");
+
+    enc_u64        (buf + 1*32,  o.salt);
+    enc_addr       (buf + 2*32,  o.maker);
+    enc_addr       (buf + 3*32,  o.signer_addr);
+    enc_uint256_str(buf + 4*32,  o.token_id);
+    enc_u64        (buf + 5*32,  static_cast<uint64_t>(o.maker_amount));
+    enc_u64        (buf + 6*32,  static_cast<uint64_t>(o.taker_amount));
+    enc_u8         (buf + 7*32,  o.side);
+    enc_u8         (buf + 8*32,  o.signature_type);
+    enc_u64        (buf + 9*32,  o.timestamp);
+    enc_bytes32    (buf + 10*32, o.metadata);
+    enc_bytes32    (buf + 11*32, o.builder);
+
+    return keccak256(buf, 12 * 32);
+}
+
+inline std::string sign_order_v2(const Signer& signer,
+                                  const OrderV2& order,
+                                  uint64_t chain_id,
+                                  bool neg_risk) {
+    auto cfg = contract_config_v2(static_cast<ChainId>(chain_id), neg_risk);
+    if (cfg.exchange.empty())
+        throw std::invalid_argument("sign_order_v2: unsupported chain_id " + std::to_string(chain_id));
+
+    auto exchange_hash = from_hex(std::string_view(cfg.exchange.data(), cfg.exchange.size()));
+    uint8_t exchange_addr[20];
+    std::memcpy(exchange_addr, exchange_hash.data(), 20);
+
+    auto domain_sep = eip712_domain_separator(
+        ORDER_PROTOCOL_NAME, ORDER_PROTOCOL_VERSION_V2,
+        chain_id, exchange_addr);
+
+    auto struct_hash = order_struct_hash_v2(order);
+    auto hash = eip712_hash(domain_sep, struct_hash);
+    return signer.sign_hex(hash);
+}
+
+inline OrderV2 build_limit_order_v2(
+        const Signer& signer,
+        const std::string& token_id,
+        std::string_view price_str,
+        std::string_view size_str,
+        Side side,
+        std::string_view tick_size_str,
+        SignatureType sig_type = SignatureType::EOA,
+        const Address20* funder = nullptr,
+        const Bytes32* builder_code = nullptr,
+        const Bytes32* metadata = nullptr) {
+
+    auto price = Decimal::from_str(price_str);
+    auto size = Decimal::from_str(size_str);
+    auto tick = Decimal::from_str(tick_size_str);
+
+    size = size.trunc(LOT_SIZE_SCALE);
+    uint32_t decimals = tick.scale;
+    uint32_t trunc_scale = decimals + LOT_SIZE_SCALE;
+    auto product = (size * price).trunc(trunc_scale);
+
+    int64_t maker_amount, taker_amount;
+    if (side == Side::Buy) {
+        maker_amount = product.to_usdc();
+        taker_amount = size.to_usdc();
+    } else {
+        maker_amount = size.to_usdc();
+        taker_amount = product.to_usdc();
+    }
+
+    uint64_t ts = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+
+    OrderV2 o{
+        .salt = generate_salt(),
+        .maker = funder ? *funder : signer.address(),
+        .signer_addr = signer.address(),
+        .token_id = token_id,
+        .maker_amount = maker_amount,
+        .taker_amount = taker_amount,
+        .side = static_cast<uint8_t>(side),
+        .signature_type = static_cast<uint8_t>(sig_type),
+        .timestamp = ts,
+    };
+    if (builder_code) o.builder = *builder_code;
+    if (metadata)     o.metadata = *metadata;
+    return o;
 }
 
 } // namespace polymarket

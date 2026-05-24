@@ -536,6 +536,8 @@ class MockHandler(BaseHTTPRequestHandler):
             self.respond_json(LAST_TRADE_RESPONSE)
         elif path == "/time":
             self.respond_json({"time": "1711900800000"})
+        elif path == "/version":
+            self.respond_json({"version": 2})
         elif path == "/price":
             self.respond_json({"price": "0.65"})
         elif path == "/prices":

@@ -6,15 +6,17 @@ High-performance C++23 SDK for [Polymarket](https://polymarket.com) prediction m
 ![C++23](https://img.shields.io/badge/C%2B%2B-23-blue)
 ![CMake](https://img.shields.io/badge/CMake-3.21%2B-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-![Coverage](https://img.shields.io/badge/coverage-83%25%20lines%20%7C%2089%25%20functions-brightgreen)
+![Tests](https://img.shields.io/badge/tests-555%20cases%20%7C%201760%20assertions-brightgreen)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)
 
 ## Features
 
+- **CLOB V2** — pUSD exchange, EIP-712 domain v2, `Poly1271` smart-contract signatures, builder-code attribution, `GET /version` protocol auto-detection (current default)
+- **CLOB V1** — USDC.e exchange (still available alongside V2 — pin tag `v1.0.0` or branch `release/v1.x`)
 - **Gamma API** — Markets, events, tags, series (simdjson + arena allocator, zero-copy)
 - **CLOB API** — Orderbook, prices, spreads, trading (Glaze compile-time JSON)
 - **Data API** — Positions, trades, leaderboard, activity, open interest
-- **WebSocket** — Real-time book/price/trade updates (custom uSockets + epoll/kqueue transport)
+- **WebSocket** — Real-time book/price/trade updates + V2 `new_market`/`market_resolved`/`best_bid_ask` (opt-in via `custom_feature_enabled`)
 - **RTDS** — Live trade feed from `ws-live-data.polymarket.com` (whale tracking, copy trading)
 - **Crypto** — Keccak-256, secp256k1, HMAC-SHA256, EIP-712 signing
 - **Auth** — L1 wallet auth, L2 HMAC headers, order building + signing
@@ -69,7 +71,7 @@ ws.subscribe({"71321045679252212594626385532706912750332728571942532289631379312
 ws.connect();  // non-blocking, I/O thread handles reconnect automatically
 ```
 
-### Authenticated trading
+### Authenticated trading (V2 — current default, pUSD exchange)
 
 ```cpp
 #include <polymarket/clob/authenticated_client.hpp>
@@ -77,17 +79,36 @@ using namespace polymarket;
 
 Signer signer("0xYourPrivateKey");
 AuthenticatedClobClient clob(signer, {api_key, secret, passphrase},
-    "0xYourProxyWalletAddress");
+    "0xYourProxyWalletAddress",
+    /*chain_id=*/137,
+    /*host=*/std::string(CLOB_V2_API_URL));   // V2 host
 
-auto order = clob.build_order(token_id, "0.55", "100", Side::Buy);
-auto result = clob.place_order(*order);
+// Optional: probe protocol version
+if (clob.is_v2()) printf("Connected to V2 (pUSD)\n");
+
+auto signed_order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy);
+auto result = clob.place_order_v2(*signed_order);
 printf("Order: %s (%s)\n", result->orderID.c_str(), result->status.c_str());
 
 clob.cancel_order(result->orderID);
-clob.cancel_all();
+clob.cancel_market_orders();   // V2 endpoint
 ```
 
-See [`examples/`](examples/) for 8 complete runnable examples covering all APIs.
+### Authenticated trading (V1 — legacy, USDC.e exchange)
+
+```cpp
+// V1 contracts still exist on-chain; use them for in-flight order settlement
+// or pin v1.0.0 release: GIT_TAG v1.0.0 in FetchContent.
+AuthenticatedClobClient clob(signer, {api_key, secret, passphrase},
+    "0xYourProxyWalletAddress");                 // defaults to V1 host
+
+auto order = clob.build_order(token_id, "0.55", "100", Side::Buy);
+auto result = clob.place_order(*order);
+```
+
+See [`examples/`](examples/) for 10 complete runnable examples — including
+[`09_clob_v2_order_placement.cpp`](examples/09_clob_v2_order_placement.cpp) and
+[`10_protocol_detection.cpp`](examples/10_protocol_detection.cpp).
 
 ## Build
 
@@ -126,12 +147,33 @@ gcovr --root . --filter 'include/polymarket/' --filter 'src/' build-cov/ \
 
 ```cmake
 include(FetchContent)
+
+# V2 (current — pUSD, EIP-712 v2)
 FetchContent_Declare(polymarket
     GIT_REPOSITORY https://github.com/Wammero/polymarket-sdk-cpp.git
-    GIT_TAG main)
+    GIT_TAG v2.0.0)
+
+# V1 (legacy — USDC.e, EIP-712 v1)
+# FetchContent_Declare(polymarket
+#     GIT_REPOSITORY https://github.com/Wammero/polymarket-sdk-cpp.git
+#     GIT_TAG v1.0.0)        # or: GIT_TAG release/v1.x
+
 FetchContent_MakeAvailable(polymarket)
 target_link_libraries(your_app PRIVATE polymarket)
 ```
+
+### Versioning
+
+Parallel-branch release strategy mirroring Polymarket's own `clob-client` →
+`clob-client-v2` migration (archived 2026-05-11):
+
+- `v1.0.0` — last release targeting CLOB **V1** (USDC.e, EIP-712 domain v1).
+  Tag: [`v1.0.0`](https://github.com/Wammero/polymarket-sdk-cpp/releases/tag/v1.0.0).
+  Branch: `release/v1.x` for maintenance fixes.
+- `v2.0.0` — adds **V2** support (pUSD, EIP-712 domain v2, new exchange
+  `0xE111...996B`, `Poly1271` smart-contract signatures, builder attribution,
+  `GET /version` auto-detection). V1 API surface is preserved alongside V2
+  — V1 callers compile unchanged.
 
 ## Requirements
 
@@ -146,41 +188,29 @@ simdjson, Glaze, secp256k1, ethash/keccak, unordered\_dense, uSockets, mimalloc,
 
 ## Test Coverage
 
-**468 test cases, 1501 assertions** across 12 test suites:
+**555 test cases, 1760 assertions** across 14 test suites (47 cases / 96 assertions
+are V2-tagged and cover the V2 EIP-712 hash, JSON wire format, `Poly1271`
+signature type, `contract_config_v2`, and `GET /version` detection):
 
-| Suite | Tests | Covers |
-|-------|------:|--------|
-| `crypto` | 23 | Keccak-256, HMAC-SHA256, secp256k1 signer, base64url, hex |
-| `auth` | 8 | L1 EIP-712 wallet auth, L2 HMAC headers, Builder auth |
-| `order` | 40 | Decimal math, all tick sizes, validation, overflow, order struct hash, EIP-712 signing |
-| `error` | 36 | Error constructors, all factory methods, categorization, Result\<T\> |
-| `query_params` | 28 | QueryParams building, locale-independent float serialization |
-| `json_parse` | 57 | simdjson helpers, string-encoded numbers, optional/default fields |
-| `containers` | 99 | SmallVector inline/heap/grow/erase/swap, Arena (OOM, absorb), FixedStr |
-| `config` | 8 | contract\_config and wallet\_config for all chains + neg\_risk |
-| `enums` | 38 | Side, OrderType, SignatureType, TickSize, PriceHistoryInterval |
-| `rtds` | 6 | RTDS trade/envelope parsing, array dispatch |
-| `ws` | 15 | WS event parsing, variant dispatch, subscribe serialization |
-| `api` | 110 | CLOB, Data, Gamma HTTP endpoints via mock server |
+| Suite | Tests | Asserts | Covers |
+|-------|------:|--------:|--------|
+| `crypto`       | 23  | 50   | Keccak-256, HMAC-SHA256, secp256k1 signer, base64url, hex |
+| `auth`         | 8   | 19   | L1 EIP-712 wallet auth, L2 HMAC headers, Builder auth |
+| `order`        | 68  | 315  | Decimal math, tick sizes, V1+V2 order hash, EIP-712 v1+v2 signing, V2 wire JSON |
+| `error`        | 36  | 74   | Error constructors, factory methods, categorization, `Result<T>` |
+| `query_params` | 28  | 54   | QueryParams building, locale-independent float serialization |
+| `json_parse`   | 57  | 110  | simdjson helpers, string-encoded numbers, optional/default fields |
+| `containers`   | 99  | 359  | SmallVector inline/heap/grow/erase/swap, Arena (OOM, absorb), FixedStr |
+| `config`       | 19  | 48   | V1 + V2 `contract_config` for all chains + neg\_risk, V2 URLs/constants |
+| `enums`        | 39  | 122  | Side, OrderType, SignatureType (incl. `Poly1271 = 3`), TickSize, intervals |
+| `rtds`         | 6   | 29   | RTDS trade/envelope parsing, array dispatch |
+| `ws`           | 19  | 78   | WS event parsing, variant dispatch, V1 + V2 subscribe serialization |
+| `bugfixes`     | 40  | 162  | Regression tests for previously-fixed defects |
+| `api`          | 113 | 340  | CLOB (incl. V2 `GET /version` probe), Data, Gamma HTTP endpoints via mock server |
+| `live_api`     | (opt-in) | — | Read-only smoke tests against production endpoints (skipped without creds) |
 
-Integration tests (`test_api`) cover CLOB, Data, and Gamma HTTP endpoints via a Python mock server.
-
-**Coverage (unit + integration):**
-
-| Module | Lines | Coverage |
-|--------|------:|--------:|
-| `auth/` | 72 | 97–100% |
-| `crypto/` | 223 | 90–100% |
-| `clob/` | 350 | 98–100% |
-| `data/` | 179 | 100% |
-| `gamma/` | 1044 | 81–100% |
-| `order/` | 122 | 99% |
-| `core/` (arena, fixed\_str, small\_vector) | 946 | 78–99% |
-| `config`, `error`, `enums`, `query\_params` | 207 | 100% |
-| `json/parse` | 206 | 71% |
-| `http\_client` | 141 | 97% |
-| `ws\_client` | 499 | 0% (requires live WS server) |
-| **Total** | **3874** | **83% lines, 89% functions** |
+Integration tests (`test_api`) start a Python mock server automatically and
+exercise the public client classes end-to-end.
 
 ## Performance
 
@@ -224,15 +254,20 @@ HMAC: Rust slightly faster — both use platform-native crypto.
 | 04 | [`04_data_api.cpp`](examples/04_data_api.cpp) | Leaderboard, positions, trades, activity, open interest |
 | 05 | [`05_websocket_market.cpp`](examples/05_websocket_market.cpp) | Real-time book/price/trade streaming |
 | 06 | [`06_credentials.cpp`](examples/06_credentials.cpp) | Derive API credentials from private key |
-| 07 | [`07_order_placement.cpp`](examples/07_order_placement.cpp) | GTC/GTD/FOK orders, batch placement, cancellation |
+| 07 | [`07_order_placement.cpp`](examples/07_order_placement.cpp) | GTC/GTD/FOK orders, batch placement, cancellation (V1) |
 | 08 | [`08_whale_tracker.cpp`](examples/08_whale_tracker.cpp) | Live trade feed whale detection (RTDS + Data API) |
+| 09 | [`09_clob_v2_order_placement.cpp`](examples/09_clob_v2_order_placement.cpp) | **V2** order placement (pUSD, EIP-712 domain v2, builder attribution) |
+| 10 | [`10_protocol_detection.cpp`](examples/10_protocol_detection.cpp) | **V2** `GET /version` probe + `is_v2()` |
 
 Run examples after building:
 
 ```bash
 ./build/examples/01_gamma_markets       # market data (no auth)
 ./build/examples/03_clob_public         # orderbook, prices (no auth)
+./build/examples/10_protocol_detection  # V2: GET /version probe (no auth)
 ./build/examples/08_whale_tracker       # live whale alerts (no auth, Ctrl+C to stop)
+# Authenticated:
+./build/examples/09_clob_v2_order_placement   # V2 trading (needs POLY_* env vars)
 ```
 
 ## For AI Agents

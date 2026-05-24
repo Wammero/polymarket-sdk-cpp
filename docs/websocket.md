@@ -62,6 +62,22 @@ ws.on_new_market([](WsNewMarket m) { /* m.question, m.slug */ });
 ws.on_market_resolved([](WsMarketResolved m) { /* m.winning_outcome */ });
 ```
 
+> **V2 event gating** — `best_bid_ask`, `new_market`, and `market_resolved` are
+> V2 "custom features" and are only emitted by the server when the subscribe
+> message carries `custom_feature_enabled: true`. Setting the callbacks alone
+> is not enough. Opt in via `WsClient::Config`:
+>
+> ```cpp
+> WsClient::Config cfg;
+> cfg.custom_feature_enabled = true;     // ask V2 server for these events
+> WsClient ws{std::move(cfg)};
+> ws.on_new_market([](WsNewMarket m) { /* ... */ });
+> ws.subscribe({token_id});
+> ```
+>
+> When the flag is left at its default (`false`), the field is omitted from the
+> subscribe JSON entirely — V1 subscribers see the exact legacy shape.
+
 ### Level 2: Generic
 
 All events come through one callback as a `WsMessage` variant.

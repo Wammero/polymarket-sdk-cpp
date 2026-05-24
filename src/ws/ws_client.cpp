@@ -43,6 +43,8 @@ struct MarketSubscribeMsg {
     std::string operation = "subscribe";
     std::vector<std::string> assets_ids;
     bool initial_dump = true;
+    // Optional so V1 servers see the legacy subscribe shape (Glaze omits nullopt).
+    std::optional<bool> custom_feature_enabled;
 };
 
 struct MarketUnsubscribeMsg {
@@ -64,6 +66,7 @@ struct UserSubscribeMsg {
     std::vector<std::string> markets;
     std::vector<std::string> assets_ids;
     bool initial_dump = true;
+    std::optional<bool> custom_feature_enabled;
 };
 
 } // namespace detail_ws
@@ -801,9 +804,12 @@ struct WsClient::Impl {
 
     void resubscribe() {
         std::lock_guard lock(sub_mutex);
+        const std::optional<bool> cfe = config.custom_feature_enabled
+            ? std::optional<bool>{true} : std::nullopt;
         if (!market_assets.empty()) {
             MarketSubscribeMsg sub;
             sub.assets_ids = market_assets;
+            sub.custom_feature_enabled = cfe;
             std::string json;
             (void)glz::write_json(sub, json);
             send_ws_frame(ws_text_frame(json));
@@ -813,6 +819,7 @@ struct WsClient::Impl {
             sub.auth = {user_auth->api_key, user_auth->secret, user_auth->passphrase};
             sub.markets = user_auth->market_ids;
             sub.assets_ids = user_auth->asset_ids;
+            sub.custom_feature_enabled = cfe;
             std::string json;
             (void)glz::write_json(sub, json);
             send_ws_frame(ws_text_frame(json));
@@ -947,6 +954,7 @@ void WsClient::subscribe(const std::vector<std::string>& asset_ids) {
     if (impl_->is_connected.load(std::memory_order_acquire)) {
         MarketSubscribeMsg sub;
         sub.assets_ids = asset_ids;
+        if (impl_->config.custom_feature_enabled) sub.custom_feature_enabled = true;
         std::string json;
         (void)glz::write_json(sub, json);
         impl_->enqueue_send(std::move(json));
@@ -981,6 +989,7 @@ void WsClient::subscribe_user(const std::string& api_key,
         sub.auth = {api_key, secret, passphrase};
         sub.markets = market_ids;
         sub.assets_ids = asset_ids;
+        if (impl_->config.custom_feature_enabled) sub.custom_feature_enabled = true;
         std::string json;
         (void)glz::write_json(sub, json);
         impl_->enqueue_send(std::move(json));

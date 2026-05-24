@@ -5,6 +5,7 @@ set(EXAMPLES
     02_gamma_streaming
     03_clob_public
     04_data_api
+    10_protocol_detection
 )
 
 foreach(example ${EXAMPLES})
@@ -18,6 +19,9 @@ target_link_libraries(06_credentials PRIVATE polymarket)
 
 add_executable(07_order_placement 07_order_placement.cpp)
 target_link_libraries(07_order_placement PRIVATE polymarket)
+
+add_executable(09_clob_v2_order_placement 09_clob_v2_order_placement.cpp)
+target_link_libraries(09_clob_v2_order_placement PRIVATE polymarket)
 
 # WebSocket examples need POLYMARKET_USE_WS
 if(POLYMARKET_ENABLE_WS)

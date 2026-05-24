@@ -1,6 +1,79 @@
 # Changelog
 
-## [0.1.0] - 2026-04-03
+## [2.0.0] - 2026-05-24 — CLOB V2 support
+
+Polymarket archived the v1 SDKs on 2026-05-11 in favor of V2 (pUSD collateral,
+new exchange contracts, EIP-712 domain version "2"). This release adds full
+V2 trading support while keeping the legacy V1 API surface available alongside —
+all V2 additions are additive, V1 callers continue to work unchanged.
+
+### Important operational note
+- As of 2026-05, `https://clob-v2.polymarket.com` issues a **301 redirect to
+  `https://clob.polymarket.com`** — the legacy hostname now serves the V2
+  protocol. Both `CLOB_API_URL` and `CLOB_V2_API_URL` reach the same V2
+  backend; `GET /version` returns `{"version": 2}` on both. The HTTP client
+  now follows redirects automatically.
+
+### Added (V2 foundation, additive — V1 API still works)
+- `ORDER_PROTOCOL_VERSION_V2 = "2"` and `CLOB_V2_API_URL = "https://clob-v2.polymarket.com"`
+- Polygon/Amoy V2 exchange addresses (`POLYGON_EXCHANGE_V2 = 0xE111...996B`, `POLYGON_NEG_RISK_EXCHANGE_V2 = 0xe222...0F59`)
+- pUSD collateral constants (`POLYGON_PUSD`, on-ramp / off-ramp addresses)
+- `contract_config_v2()` — selects V2 exchange + pUSD by chain & neg_risk
+- `SignatureType::Poly1271 = 3` — EIP-1271 smart-contract wallet signatures (V2 only)
+- `OrderV2` struct — 11 EIP-712 fields (drops `taker`/`expiration`/`nonce`/`feeRateBps`, adds `timestamp`/`metadata`/`builder`)
+- `order_struct_hash_v2()`, `sign_order_v2()`, `build_limit_order_v2()`
+
+### Added (V2 client surface)
+- `ClobClient::get_protocol_version()` / `is_v2()` — `GET /version` probe with cached result
+- `AuthenticatedClobClient::build_order_v2()` / `place_order_v2()` — V2 trading path
+- `serialize_signed_order_v2()` — V2 wire JSON (signed fields + `taker`/`expiration` outside hash + 0x-prefixed `metadata`/`builder` bytes32)
+- `AuthenticatedClobClient::cancel_market_orders()` — new V2 endpoint `POST /cancel-market-orders`
+
+### Added (WebSocket V2)
+- `WsClient::Config::custom_feature_enabled` — opt-in to V2 events `new_market`, `market_resolved`, `best_bid_ask` (already-declared callbacks `on_new_market`, `on_market_resolved` now actually receive events on V2 servers)
+
+### Notes
+- L1 ClobAuth already includes `uint256 nonce` in the EIP-712 typed-data
+  (`clob_auth_struct_hash` in [crypto/eip712.hpp](include/polymarket/crypto/eip712.hpp));
+  no change required for V2 server compatibility.
+- All V2 additions are additive — existing V1 `Order`/`sign_order`/`build_order`/
+  `place_order` continue to work unchanged. Callers select V2 by invoking the
+  `_v2` variants.
+
+### Added (V2 examples)
+- `examples/09_clob_v2_order_placement.cpp` — full V2 trading round-trip:
+  protocol probe, V2 build/sign/place, optional `builder_code` attribution
+- `examples/10_protocol_detection.cpp` — `GET /version` probe demo
+
+### Bug fixes during V2 development
+- **Amoy V2 collateral**: `contract_config_v2(ChainId::Amoy)` previously
+  returned `AMOY_USDC`; corrected to `POLYGON_PUSD` per rs-clob-client-v2
+  (V2 uses the same collateral address on both chains)
+- **`deferExec` / `postOnly`**: added as top-level fields on the V2 POST /order
+  body (required by `NewOrderV2` schema in clob-client-v2)
+- **`/version` cache poisoning**: a transient transport error no longer
+  permanently downgrades the client to V1; only definitive HTTP 404 or a
+  reachable-but-malformed-body response caches a V1 verdict
+- **`custom_feature_enabled` field leak**: WS subscribe message now uses
+  `std::optional<bool>` so V1 servers (or anyone not opting into V2 custom
+  features) receive the legacy subscribe payload shape unchanged
+
+### Pending (deferred to follow-up V2.x releases)
+- Additional REST endpoints: `/markets-by-token/`, `/clob-markets/`,
+  `/fee-rate` (V2 dedicated route), `/data/pre-migration-orders`, builder &
+  readonly API key management, `/markets/live-activity/`, `/builder/trades`,
+  `/fees/builder-fees/`
+- EIP-712 V2 signature snapshot cross-validation against rs-clob-client-v2
+
+### Legacy V1 (last release: v1.0.0, branch `release/v1.x`)
+V1 contracts remain on-chain; pin tag `v1.0.0` for the V1-targeted client.
+
+## [1.0.0] - 2026-04-03
+
+First stable release. Targets Polymarket CLOB v1 API (USDC.e collateral,
+EIP-712 domain v1, exchange `0x4bFb...982E`). Polymarket archived the v1
+official SDKs 2026-05-11; v2.0.0 will target the V2 API. Originally tagged
+during development as `v0.1.0`.
 
 ### Added
 - **Gamma API** client — markets, events, tags, series, teams with simdjson + arena allocator

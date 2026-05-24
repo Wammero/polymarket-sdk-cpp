@@ -80,6 +80,25 @@ TEST_CASE("Live: CLOB health check", "[live][clob]") {
     REQUIRE(ok);
 }
 
+TEST_CASE("Live: CLOB V2 default host returns version=2", "[live][clob][v2]") {
+    if (!live_enabled()) SKIP("POLYMARKET_LIVE_TESTS not set");
+
+    ClobClient clob{std::string(CLOB_API_URL)};
+    auto v = clob.get_protocol_version();
+    REQUIRE(v);
+    REQUIRE(*v == 2);
+    REQUIRE(clob.is_v2());
+}
+
+TEST_CASE("Live: CLOB V2 explicit host (clob-v2.*) follows 301 to version=2", "[live][clob][v2]") {
+    if (!live_enabled()) SKIP("POLYMARKET_LIVE_TESTS not set");
+
+    ClobClient clob{std::string(CLOB_V2_API_URL)};
+    auto v = clob.get_protocol_version();
+    REQUIRE(v);
+    REQUIRE(*v == 2);
+}
+
 TEST_CASE("Live: CLOB server_time returns valid timestamp", "[live][clob]") {
     if (!live_enabled()) SKIP("POLYMARKET_LIVE_TESTS not set");
 

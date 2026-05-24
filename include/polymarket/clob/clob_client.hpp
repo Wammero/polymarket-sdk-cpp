@@ -22,6 +22,10 @@
 
 namespace polymarket {
 
+struct VersionResponse {
+    uint32_t version = 0;
+};
+
 namespace detail {
 /// Escape a string for safe JSON embedding (handles \", \\, control chars).
 inline std::string json_escape(std::string_view s) {
@@ -325,6 +329,36 @@ protected:
         return std::to_string(ts);
     }
 
+public:
+    /// Probe `GET /version` and cache the result. Returns 1 (V1) or 2 (V2).
+    /// Only HTTP 404 (legacy host) and 2xx-with-bad-body cache a fallback to V1;
+    /// transport / 5xx errors are propagated so they do not poison the cache.
+    Result<uint32_t> get_protocol_version() {
+        if (cached_protocol_version_ != 0) return cached_protocol_version_;
+        auto resp = http_.get("version");
+        if (!resp) {
+            if (resp.error().is_not_found()) {
+                cached_protocol_version_ = 1;
+                return cached_protocol_version_;
+            }
+            return std::unexpected(resp.error());
+        }
+        VersionResponse vb;
+        auto ec = glz::read_json(vb, *resp);
+        if (ec || vb.version == 0) {
+            cached_protocol_version_ = 1;
+            return cached_protocol_version_;
+        }
+        cached_protocol_version_ = vb.version;
+        return cached_protocol_version_;
+    }
+
+    bool is_v2() {
+        auto v = get_protocol_version();
+        return v && *v >= 2;
+    }
+
+protected:
     HttpClient http_;
     int64_t clock_offset_ = 0;
 
@@ -332,6 +366,7 @@ protected:
     ankerl::unordered_dense::map<std::string, TickSizeResponse> tick_cache_;
     ankerl::unordered_dense::map<std::string, NegRiskResponse>  neg_risk_cache_;
     ankerl::unordered_dense::map<std::string, FeeRateResponse>  fee_cache_;
+    uint32_t cached_protocol_version_ = 0;
 };
 
 } // namespace polymarket

@@ -117,6 +117,61 @@ public:
     }
 
     // ============================================================
+    // V2 — order build / sign / place
+    // ============================================================
+
+    Result<SignedOrderV2> build_order_v2(const std::string& token_id,
+                                          std::string_view price,
+                                          std::string_view size,
+                                          Side side,
+                                          OrderType order_type = OrderType::GTC,
+                                          uint64_t expiration = 0,
+                                          const Bytes32* builder_code = nullptr,
+                                          const Bytes32* metadata = nullptr,
+                                          bool post_only = false,
+                                          bool defer_exec = false) {
+        auto ts = tick_size(token_id);
+        if (!ts) return std::unexpected(ts.error());
+        auto nr = neg_risk(token_id);
+        if (!nr) return std::unexpected(nr.error());
+
+        auto tick_str = [](double t) -> std::string {
+            if (t >= 0.1)    return "0.1";
+            if (t >= 0.01)   return "0.01";
+            if (t >= 0.001)  return "0.001";
+            return "0.0001";
+        };
+
+        auto order = build_limit_order_v2(
+            signer_, token_id, price, size, side,
+            tick_str(ts->minimum_tick_size),
+            SignatureType::PolyGnosisSafe,
+            has_proxy_ ? &proxy_ : nullptr,
+            builder_code, metadata);
+        order.expiration = expiration;
+
+        auto signature = sign_order_v2(signer_, order, chain_id_, nr->neg_risk);
+
+        return SignedOrderV2{
+            .order = std::move(order),
+            .signature = std::move(signature),
+            .order_type = order_type,
+            .owner = creds_.apiKey,
+            .defer_exec = defer_exec,
+            .post_only = post_only,
+        };
+    }
+
+    Result<PostOrderResponse> place_order_v2(const SignedOrderV2& signed_order) {
+        auto body = serialize_signed_order_v2(signed_order);
+        return auth_post<PostOrderResponse>("order", body);
+    }
+
+    Result<CancelOrdersResponse> cancel_market_orders() {
+        return auth_post<CancelOrdersResponse>("cancel-market-orders", "{}");
+    }
+
+    // ============================================================
     // POST /orders — place multiple orders
     // ============================================================
 
@@ -324,6 +379,72 @@ private:
         return j;
     }
 
+public:
+    /// `deferExec` and `postOnly` are top-level fields on the V2 wire body
+    /// (per NewOrderV2 schema in clob-client-v2), not nested under `order`.
+    static std::string serialize_signed_order_v2(const SignedOrderV2& s) {
+        auto write_addr = [](std::string& out, const Address20& a) {
+            static constexpr char hx[] = "0123456789abcdef";
+            char hex_chars[40];
+            for (int i = 0; i < 20; ++i) {
+                hex_chars[i*2]   = hx[a[i] >> 4];
+                hex_chars[i*2+1] = hx[a[i] & 0xF];
+            }
+            auto hash = keccak256(reinterpret_cast<const uint8_t*>(hex_chars), 40);
+            out += "0x";
+            for (int i = 0; i < 40; ++i) {
+                uint8_t nibble = (hash[i/2] >> ((i%2==0) ? 4 : 0)) & 0xF;
+                if (nibble >= 8 && hex_chars[i] >= 'a')
+                    out += static_cast<char>(hex_chars[i] - 32);
+                else
+                    out += hex_chars[i];
+            }
+        };
+        auto write_bytes32 = [](std::string& out, const Bytes32& b) {
+            static constexpr char hx[] = "0123456789abcdef";
+            out += "0x";
+            for (int i = 0; i < 32; ++i) {
+                out += hx[b[i] >> 4];
+                out += hx[b[i] & 0xF];
+            }
+        };
+
+        auto side_str = s.order.side == 0 ? "BUY" : "SELL";
+        auto type_str = [&]() -> const char* {
+            switch (s.order_type) {
+                case OrderType::GTC: return "GTC";
+                case OrderType::GTD: return "GTD";
+                case OrderType::FOK: return "FOK";
+                case OrderType::FAK: return "FAK";
+            }
+            return "GTC";
+        }();
+
+        std::string j;
+        j.reserve(900);
+        j += R"({"order":{"salt":)"; j += std::to_string(s.order.salt);
+        j += R"(,"maker":")"; write_addr(j, s.order.maker);
+        j += R"(","signer":")"; write_addr(j, s.order.signer_addr);
+        j += R"(","taker":")"; write_addr(j, s.order.taker);
+        j += R"(","tokenId":")"; j += detail::json_escape(s.order.token_id);
+        j += R"(","makerAmount":")"; j += std::to_string(s.order.maker_amount);
+        j += R"(","takerAmount":")"; j += std::to_string(s.order.taker_amount);
+        j += R"(","side":")"; j += side_str;
+        j += R"(","signatureType":)"; j += std::to_string(s.order.signature_type);
+        j += R"(,"timestamp":")"; j += std::to_string(s.order.timestamp);
+        j += R"(","expiration":")"; j += std::to_string(s.order.expiration);
+        j += R"(","metadata":")"; write_bytes32(j, s.order.metadata);
+        j += R"(","builder":")"; write_bytes32(j, s.order.builder);
+        j += R"(","signature":")"; j += detail::json_escape(s.signature);
+        j += R"("},"owner":")"; j += detail::json_escape(s.owner);
+        j += R"(","orderType":")"; j += type_str;
+        j += R"(","deferExec":)"; j += (s.defer_exec ? "true" : "false");
+        j += R"(,"postOnly":)";   j += (s.post_only  ? "true" : "false");
+        j += R"(})";
+        return j;
+    }
+
+private:
     const Signer& signer_;
     L2Auth auth_;
     Credentials creds_;

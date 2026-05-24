@@ -27,6 +27,7 @@ enum class SignatureType : uint8_t {
     EOA            = 0,
     PolyProxy      = 1,
     PolyGnosisSafe = 2,
+    Poly1271       = 3, // EIP-1271 (V2 orders only)
 };
 
 // Rust: custom Deserialize from Decimal
@@ -103,6 +104,7 @@ inline const char* to_string(SignatureType t) {
         case SignatureType::EOA:            return "EOA";
         case SignatureType::PolyProxy:      return "POLY_PROXY";
         case SignatureType::PolyGnosisSafe: return "POLY_GNOSIS_SAFE";
+        case SignatureType::Poly1271:       return "POLY_1271";
     }
     return "EOA";
 }

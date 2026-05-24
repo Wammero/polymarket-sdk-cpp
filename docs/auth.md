@@ -73,9 +73,10 @@ AuthenticatedClobClient clob(signer, {api_key, secret, passphrase},
 auto orders = clob.get_orders();  // headers added automatically
 ```
 
-## Order signing
+## Order signing — V1 (legacy)
 
-Orders are signed with EIP-712 using your wallet key (not HMAC). The exchange contract verifies the signature on-chain.
+V1 orders sign 13 fields under EIP-712 domain `("Polymarket CTF Exchange", "1",
+chainId, exchange_v1)`. Use `build_order` / `sign_order`:
 
 ```cpp
 // build_order does everything: amounts, salt, struct hash, EIP-712 sign
@@ -88,13 +89,54 @@ auto order = clob.build_order(token_id, "0.55", "100", Side::Buy,
 // 2. Calculate maker/taker amounts with exact Decimal math
 // 3. Generate salt (OS CSPRNG via std::random_device, masked to 53 bits for IEEE 754 safety)
 // 4. Build Order struct with PolyGnosisSafe signature type + proxy as funder
-// 5. Hash with EIP-712 (chain-specific exchange contract)
+// 5. Hash with EIP-712 (V1 exchange contract `0x4bFb…982E`)
 // 6. Sign with secp256k1
 ```
+
+## Order signing — V2 (current default, pUSD exchange)
+
+V2 changes both the EIP-712 domain and the order struct shape:
+
+- **Domain version** bumps to `"2"`; verifying contract is the V2 exchange
+  `0xE111180000d2663C0091e4f400237545B87B996B` (neg-risk: `0xe2222d279d744050d28e00520010520000310F59`).
+  Same addresses on Polygon and Amoy.
+- **Order struct** drops to 11 fields. Removed: `taker`, `expiration`, `nonce`,
+  `feeRateBps`. Added: `timestamp` (`uint256`), `metadata` (`bytes32`),
+  `builder` (`bytes32`). `taker` and `expiration` still ride the JSON body but
+  are NOT part of the signed hash.
+- **`SignatureType::Poly1271 = 3`** is added for EIP-1271 smart-contract
+  wallets (V2 servers only verify this against the V2 exchange).
+
+```cpp
+auto order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy,
+    OrderType::GTC,
+    /*expiration=*/0,
+    /*builder_code=*/nullptr,
+    /*metadata=*/nullptr,
+    /*post_only=*/false,
+    /*defer_exec=*/false);
+auto resp = clob.place_order_v2(*order);
+```
+
+Or build/sign directly:
+
+```cpp
+OrderV2 o = build_limit_order_v2(signer, token_id, "0.55", "100", Side::Buy,
+    "0.01", SignatureType::PolyGnosisSafe, &proxy);
+std::string sig = sign_order_v2(signer, o, /*chain_id=*/137, /*neg_risk=*/false);
+```
+
+The V2 wire-format JSON body sent to `POST /order` also includes top-level
+`deferExec` and `postOnly` booleans (required by `NewOrderV2`), serialized by
+`AuthenticatedClobClient::serialize_signed_order_v2`.
 
 ## Security notes
 
 - Private key is zeroed on `Signer` destruction and move
 - HMAC context is pre-keyed — secret is only decoded once
-- `SSL_VERIFY_PEER` enabled for WebSocket TLS
+- `SSL_VERIFY_PEER` enabled for WebSocket and HTTP TLS
 - Salt masked to 53 bits for IEEE 754 JSON safety
+- V1 and V2 signing paths are isolated: `sign_order` (V1) and `sign_order_v2`
+  always select the correct verifying contract via `contract_config` /
+  `contract_config_v2`. Sending a V2-signed order to a V1 host (or vice versa)
+  is impossible by construction.

@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <polymarket/types/ws.hpp>
+#include <polymarket/ws/ws_client.hpp>
 #include <glaze/glaze.hpp>
 #include <string>
 
@@ -263,6 +264,7 @@ struct TestSubscribeMsg {
     std::string operation = "subscribe";
     std::vector<std::string> assets_ids;
     bool initial_dump = true;
+    std::optional<bool> custom_feature_enabled;
 };
 
 struct TestUnsubscribeMsg {
@@ -295,6 +297,38 @@ TEST_CASE("WS unsubscribe message format", "[ws][subscribe]") {
 
     CHECK(json.find("\"operation\":\"unsubscribe\"") != std::string::npos);
     CHECK(json.find("\"assets_ids\":[\"token_x\"]") != std::string::npos);
+}
+
+// ============================================================
+// V2 — custom_feature_enabled subscribe flag
+// ============================================================
+
+TEST_CASE("WS subscribe omits custom_feature_enabled when not opted in", "[ws][subscribe][v2]") {
+    TestSubscribeMsg msg;
+    msg.assets_ids = {"t"};
+    std::string json;
+    (void)glz::write_json(msg, json);
+    CHECK(json.find("custom_feature_enabled") == std::string::npos);
+}
+
+TEST_CASE("WS subscribe with custom_feature_enabled=true", "[ws][subscribe][v2]") {
+    TestSubscribeMsg msg;
+    msg.assets_ids = {"t"};
+    msg.custom_feature_enabled = true;
+    std::string json;
+    (void)glz::write_json(msg, json);
+    CHECK(json.find("\"custom_feature_enabled\":true") != std::string::npos);
+}
+
+TEST_CASE("WS Config default has custom_feature_enabled=false", "[ws][config][v2]") {
+    WsClient::Config cfg;
+    CHECK(cfg.custom_feature_enabled == false);
+}
+
+TEST_CASE("WS Config can opt into V2 custom features", "[ws][config][v2]") {
+    WsClient::Config cfg;
+    cfg.custom_feature_enabled = true;
+    CHECK(cfg.custom_feature_enabled == true);
 }
 
 // ============================================================

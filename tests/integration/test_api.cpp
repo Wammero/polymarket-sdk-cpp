@@ -139,6 +139,29 @@ TEST_CASE_METHOD(MockFixture, "CLOB clear_cache", "[integration][clob]") {
     REQUIRE(ts.has_value());
 }
 
+// === V2 — GET /version protocol detection ===
+
+TEST_CASE_METHOD(MockFixture, "CLOB get_protocol_version returns server version", "[integration][clob][v2]") {
+    ClobClient clob(g_mock_url);
+    auto v = clob.get_protocol_version();
+    REQUIRE(v.has_value());
+    REQUIRE(*v == 2);
+}
+
+TEST_CASE_METHOD(MockFixture, "CLOB is_v2 returns true against V2 mock", "[integration][clob][v2]") {
+    ClobClient clob(g_mock_url);
+    REQUIRE(clob.is_v2() == true);
+}
+
+TEST_CASE_METHOD(MockFixture, "CLOB get_protocol_version caches the result", "[integration][clob][v2]") {
+    ClobClient clob(g_mock_url);
+    auto v1 = clob.get_protocol_version();
+    auto v2 = clob.get_protocol_version();
+    REQUIRE(v1.has_value());
+    REQUIRE(v2.has_value());
+    REQUIRE(*v1 == *v2);
+}
+
 TEST_CASE_METHOD(MockFixture, "CLOB batch midpoints", "[integration][clob]") {
     ClobClient clob(g_mock_url);
     auto result = clob.midpoints({"111", "222"});
