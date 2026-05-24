@@ -62,18 +62,25 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/_deps
-          key: deps-clang-${{ hashFiles('cmake/Dependencies.cmake') }}
+          key: deps-clang-libcxx-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Install dependencies
+        # Use libc++ (not libstdc++): Clang 18 + libstdc++-13's <expected>
+        # has a known ADL conflict with Glaze's glz::unexpected wrapper.
+        # libc++ ships a clean std::expected implementation Clang likes.
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake clang libssl-dev libcurl4-openssl-dev python3
+          sudo apt-get install -y cmake clang libc++-18-dev libc++abi-18-dev \
+            libssl-dev libcurl4-openssl-dev python3
 
       - name: Configure
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+            -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-stdlib=libc++" \
             -DPOLYMARKET_BUILD_BENCH=OFF \
             -DPOLYMARKET_ENABLE_MIMALLOC=OFF
 
