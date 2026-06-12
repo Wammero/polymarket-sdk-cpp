@@ -89,9 +89,13 @@ public:
         }
 
         // --- Performance options ---
-        // clob-v2.polymarket.com 301-redirects to clob.polymarket.com.
+        // clob-v2.polymarket.com 301-redirects to clob.polymarket.com. Follow it,
+        // and KEEP the method + body across the redirect — without POSTREDIR,
+        // libcurl downgrades POST/PUT/DELETE to GET and drops the body, so order
+        // placement (POST /order) silently fails.
         curl_easy_setopt(handle_, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(handle_, CURLOPT_MAXREDIRS, 3L);
+        curl_easy_setopt(handle_, CURLOPT_POSTREDIR, CURL_REDIR_POST_ALL);
         curl_easy_setopt(handle_, CURLOPT_TCP_NODELAY, 1L);
         curl_easy_setopt(handle_, CURLOPT_TCP_KEEPALIVE, 1L);
         curl_easy_setopt(handle_, CURLOPT_TCP_KEEPIDLE, 60L);

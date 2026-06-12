@@ -104,25 +104,53 @@ V2 changes both the EIP-712 domain and the order struct shape:
   `feeRateBps`. Added: `timestamp` (`uint256`), `metadata` (`bytes32`),
   `builder` (`bytes32`). `taker` and `expiration` still ride the JSON body but
   are NOT part of the signed hash.
-- **`SignatureType::Poly1271 = 3`** is added for EIP-1271 smart-contract
-  wallets (V2 servers only verify this against the V2 exchange).
+### Pick the signature type for your wallet
+
+`SignatureType` **must match how your Polymarket wallet was created** — a mismatch
+is the most common cause of `maker address not allowed` / `invalid signature`
+rejections. Pass it as the 6th constructor argument (or `set_signature_type`):
+
+| Type | Value | Wallet |
+|------|-------|--------|
+| `EOA` | 0 | a plain externally-owned account (funds sit on the EOA) |
+| `PolyProxy` | 1 | classic browser-wallet 1167 proxy |
+| `PolyGnosisSafe` | 2 | email / Magic (Gnosis Safe) proxy — *constructor default, legacy* |
+| `Poly1271` | 3 | smart-contract "deposit wallet" — **the current Polymarket browser-wallet onboarding**, signed via ERC-7739 |
 
 ```cpp
-auto order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy,
-    OrderType::GTC,
-    /*expiration=*/0,
-    /*builder_code=*/nullptr,
-    /*metadata=*/nullptr,
-    /*post_only=*/false,
-    /*defer_exec=*/false);
-auto resp = clob.place_order_v2(*order);
+AuthenticatedClobClient clob(signer, creds, proxy_wallet,
+    137, std::string(CLOB_API_URL), SignatureType::Poly1271);
+
+auto order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy, OrderType::GTC);
+auto resp  = clob.place_order_v2(*order);   // signing handled per the type above
 ```
 
-Or build/sign directly:
+### `Poly1271` — ERC-7739 smart-contract wallets
+
+Polymarket's current browser-wallet onboarding creates a **smart-contract account**
+("deposit wallet"), so an order can't carry a plain EOA signature. For `Poly1271`
+the SDK automatically:
+
+1. sets the order's `signer` field to the **account contract** (the funder/proxy),
+   not the owner EOA; and
+2. signs an **ERC-7739 `TypedDataSign`** digest — a nested EIP-712 hash that binds
+   the order to the account's own EIP-712 domain — emitting the envelope
+   `ownerSig(65) ‖ appDomainSeparator(32) ‖ contentsHash(32) ‖ contentsType ‖ uint16(len)`.
+
+The account domain defaults to Polymarket's `DepositWallet` / `"1"`. If your wallet's
+on-chain `eip712Domain()` (ERC-5267) reports a different name/version, override it:
+
+```cpp
+clob.set_account_domain("YourAccountName", "1");
+```
+
+Low-level build/sign (any type) — note `sign_order_v2` dispatches to the ERC-7739
+path itself when `order.signature_type == Poly1271`:
 
 ```cpp
 OrderV2 o = build_limit_order_v2(signer, token_id, "0.55", "100", Side::Buy,
-    "0.01", SignatureType::PolyGnosisSafe, &proxy);
+    "0.01", SignatureType::Poly1271, &proxy);
+o.signer_addr = proxy;                 // Poly1271: signer field = the account contract
 std::string sig = sign_order_v2(signer, o, /*chain_id=*/137, /*neg_risk=*/false);
 ```
 

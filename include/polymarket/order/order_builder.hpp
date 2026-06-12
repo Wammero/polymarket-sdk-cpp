@@ -336,11 +336,15 @@ inline std::string sign_order(const Signer& signer,
 // V2 Order signing
 // ============================================================
 
+// EIP-712 type string for the V2 Order struct. Reused as the "contents"
+// descriptor of the ERC-7739 TypedDataSign envelope (see sign_order_v2).
+inline constexpr std::string_view ORDER_V2_EIP712_TYPE =
+    "Order(uint256 salt,address maker,address signer,uint256 tokenId,"
+    "uint256 makerAmount,uint256 takerAmount,uint8 side,uint8 signatureType,"
+    "uint256 timestamp,bytes32 metadata,bytes32 builder)";
+
 inline Hash256 order_struct_hash_v2(const OrderV2& o) {
-    auto type_hash = keccak256(
-        "Order(uint256 salt,address maker,address signer,uint256 tokenId,"
-        "uint256 makerAmount,uint256 takerAmount,uint8 side,uint8 signatureType,"
-        "uint256 timestamp,bytes32 metadata,bytes32 builder)");
+    auto type_hash = keccak256(ORDER_V2_EIP712_TYPE);
 
     uint8_t buf[12 * 32];
     std::memset(buf, 0, sizeof(buf));
@@ -400,10 +404,103 @@ inline Hash256 order_struct_hash_v2(const OrderV2& o) {
     return keccak256(buf, 12 * 32);
 }
 
+// Default EIP-712 domain of Polymarket's smart-contract ("deposit wallet")
+// accounts, used to wrap ERC-7739 signatures. Override via the sign_order_v2 /
+// AuthenticatedClobClient parameters if your account reports a different domain
+// (queryable on-chain via ERC-5267 `eip712Domain()`).
+inline constexpr std::string_view SCW_ACCOUNT_NAME    = "DepositWallet";
+inline constexpr std::string_view SCW_ACCOUNT_VERSION = "1";
+
+/// ERC-7739 "TypedDataSign" signature for a V2 order whose maker is a smart-
+/// contract wallet (signature_type == Poly1271) — e.g. Polymarket's new browser-
+/// wallet "deposit wallet" accounts. The account's `isValidSignature` verifies
+/// the owner's ECDSA signature over a NESTED EIP-712 digest, so the order's
+/// `signature` field is the envelope:
+///
+///   ownerSig(65) || appDomainSeparator(32) || contentsHash(32)
+///                || contentsType || uint16(contentsType.length)
+///
+/// `order.signer_addr` MUST be the smart-contract account itself (not the owner
+/// EOA). `account_name`/`account_version` are that account's EIP-712 domain.
+inline std::string sign_order_v2_typed_data_sign(
+        const Signer& signer,
+        const OrderV2& order,
+        uint64_t chain_id,
+        bool neg_risk,
+        std::string_view account_name    = SCW_ACCOUNT_NAME,
+        std::string_view account_version = SCW_ACCOUNT_VERSION) {
+    auto cfg = contract_config_v2(static_cast<ChainId>(chain_id), neg_risk);
+    if (cfg.exchange.empty())
+        throw std::invalid_argument(
+            "sign_order_v2_typed_data_sign: unsupported chain_id " + std::to_string(chain_id));
+
+    auto exchange_hash = from_hex(std::string_view(cfg.exchange.data(), cfg.exchange.size()));
+    uint8_t exchange_addr[20];
+    std::memcpy(exchange_addr, exchange_hash.data(), 20);
+    auto app_domain_sep = eip712_domain_separator(
+        ORDER_PROTOCOL_NAME, ORDER_PROTOCOL_VERSION_V2, chain_id, exchange_addr);
+
+    auto contents_hash = order_struct_hash_v2(order);
+
+    // TypedDataSign typehash = keccak256(wrapper_struct_type || contents_type).
+    // The wrapper carries the full account domain (incl. salt, per the ERC-7739
+    // reference implementation); "Order" is the contents primary type name.
+    std::string type_str =
+        "TypedDataSign(Order contents,string name,string version,uint256 chainId,"
+        "address verifyingContract,bytes32 salt)";
+    type_str.append(ORDER_V2_EIP712_TYPE);
+    auto type_hash = keccak256(type_str);
+
+    // structHash = keccak256(typehash || contentsHash || keccak256(name)
+    //   || keccak256(version) || uint256(chainId) || uint256(account) || salt(0))
+    uint8_t sbuf[7 * 32];
+    std::memset(sbuf, 0, sizeof(sbuf));
+    std::memcpy(sbuf + 0 * 32, type_hash.data(), 32);
+    std::memcpy(sbuf + 1 * 32, contents_hash.data(), 32);
+    auto name_hash = keccak256(account_name);
+    std::memcpy(sbuf + 2 * 32, name_hash.data(), 32);
+    auto version_hash = keccak256(account_version);
+    std::memcpy(sbuf + 3 * 32, version_hash.data(), 32);
+    for (int i = 0; i < 8; ++i)
+        sbuf[4 * 32 + 31 - i] = static_cast<uint8_t>(chain_id >> (i * 8));
+    std::memcpy(sbuf + 5 * 32 + 12, order.signer_addr.data(), 20);
+    // word 6 (salt) stays zero
+    auto struct_hash = keccak256(sbuf, sizeof(sbuf));
+
+    auto final_hash = eip712_hash(app_domain_sep, struct_hash);
+    auto inner = signer.sign(final_hash);  // 65-byte ECDSA (r || s || v=27/28)
+
+    std::string env;
+    env.reserve(65 + 32 + 32 + ORDER_V2_EIP712_TYPE.size() + 2);
+    env.append(reinterpret_cast<const char*>(inner.data()), 65);
+    env.append(reinterpret_cast<const char*>(app_domain_sep.data()), 32);
+    env.append(reinterpret_cast<const char*>(contents_hash.data()), 32);
+    env.append(ORDER_V2_EIP712_TYPE);
+    const uint16_t descr_len = static_cast<uint16_t>(ORDER_V2_EIP712_TYPE.size());
+    env.push_back(static_cast<char>(descr_len >> 8));
+    env.push_back(static_cast<char>(descr_len & 0xFF));
+
+    static constexpr char hexd[] = "0123456789abcdef";
+    std::string out = "0x";
+    out.reserve(2 + env.size() * 2);
+    for (unsigned char c : env) { out.push_back(hexd[c >> 4]); out.push_back(hexd[c & 0xF]); }
+    return out;
+}
+
+/// Sign a V2 order. Dispatches on `order.signature_type`: smart-contract wallets
+/// (Poly1271) get an ERC-7739 TypedDataSign envelope; all other types get a plain
+/// EIP-712 ECDSA signature. `account_name`/`account_version` apply only to the
+/// Poly1271 path (the maker account's EIP-712 domain).
 inline std::string sign_order_v2(const Signer& signer,
                                   const OrderV2& order,
                                   uint64_t chain_id,
-                                  bool neg_risk) {
+                                  bool neg_risk,
+                                  std::string_view account_name    = SCW_ACCOUNT_NAME,
+                                  std::string_view account_version = SCW_ACCOUNT_VERSION) {
+    if (order.signature_type == static_cast<uint8_t>(SignatureType::Poly1271))
+        return sign_order_v2_typed_data_sign(signer, order, chain_id, neg_risk,
+                                             account_name, account_version);
+
     auto cfg = contract_config_v2(static_cast<ChainId>(chain_id), neg_risk);
     if (cfg.exchange.empty())
         throw std::invalid_argument("sign_order_v2: unsupported chain_id " + std::to_string(chain_id));
@@ -463,6 +560,58 @@ inline OrderV2 build_limit_order_v2(
         .maker_amount = maker_amount,
         .taker_amount = taker_amount,
         .side = static_cast<uint8_t>(side),
+        .signature_type = static_cast<uint8_t>(sig_type),
+        .timestamp = ts,
+    };
+    if (builder_code) o.builder = *builder_code;
+    if (metadata)     o.metadata = *metadata;
+    return o;
+}
+
+// Build a V2 marketable BUY denominated in USDC ($) instead of shares — the
+// natural "buy $X" the Polymarket UI exposes. `maker_amount` is the dollar amount
+// truncated to USDC's 2 decimals; `taker_amount` is usd/max_price truncated to the
+// exchange's 4-decimal share precision. This satisfies the amount-precision rules
+// (USDC ≤ 2dp, shares ≤ 4dp) and the $1.00 order minimum that a share-denominated
+// build_limit_order_v2 can violate (a fractional share count yields a >2dp maker).
+// The order is marketable up to `max_price` and fills at the resting ask, so the
+// actual spend is ≤ usd. Sign with sign_order_v2 (which handles Poly1271/ERC-7739).
+inline OrderV2 build_market_buy_v2(
+        const Signer& signer,
+        const std::string& token_id,
+        std::string_view usd_str,
+        std::string_view max_price_str,
+        SignatureType sig_type = SignatureType::EOA,
+        const Address20* funder = nullptr,
+        const Bytes32* builder_code = nullptr,
+        const Bytes32* metadata = nullptr) {
+
+    int64_t maker_amount = Decimal::from_str(usd_str).trunc(2).to_usdc();  // USDC, ≤ 2dp
+    int64_t price_base   = Decimal::from_str(max_price_str).to_usdc();
+    if (price_base <= 0)
+        throw std::invalid_argument("build_market_buy_v2: max_price must be > 0");
+    if (maker_amount <= 0)
+        throw std::invalid_argument("build_market_buy_v2: usd must be > 0");
+
+    // shares (6dp base) = maker(6dp USDC) * 1e6 / price(6dp), floored to 4 decimals
+    // so the implied price (maker/taker) stays ≥ max_price and the order is marketable.
+    __int128 shares6 = (static_cast<__int128>(maker_amount) * 1000000) / price_base;
+    int64_t taker_amount = static_cast<int64_t>((shares6 / 100) * 100);   // shares, ≤ 4dp
+    if (taker_amount <= 0)
+        throw std::invalid_argument("build_market_buy_v2: amount too small for this price");
+
+    uint64_t ts = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+
+    OrderV2 o{
+        .salt = generate_salt(),
+        .maker = funder ? *funder : signer.address(),
+        .signer_addr = signer.address(),
+        .token_id = token_id,
+        .maker_amount = maker_amount,
+        .taker_amount = taker_amount,
+        .side = static_cast<uint8_t>(Side::Buy),
         .signature_type = static_cast<uint8_t>(sig_type),
         .timestamp = ts,
     };

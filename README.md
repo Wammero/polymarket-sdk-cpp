@@ -81,7 +81,8 @@ Signer signer("0xYourPrivateKey");
 AuthenticatedClobClient clob(signer, {api_key, secret, passphrase},
     "0xYourProxyWalletAddress",
     /*chain_id=*/137,
-    /*host=*/std::string(CLOB_V2_API_URL));   // V2 host
+    /*host=*/std::string(CLOB_API_URL),        // serves V2 directly
+    /*sig_type=*/SignatureType::Poly1271);      // match your wallet (see docs/auth.md)
 
 // Optional: probe protocol version
 if (clob.is_v2()) printf("Connected to V2 (pUSD)\n");

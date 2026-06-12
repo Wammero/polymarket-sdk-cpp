@@ -183,8 +183,12 @@ AuthenticatedClobClient clob(signer, creds,
 ### Build + place order — V2 (default, pUSD exchange, EIP-712 domain "2")
 
 ```cpp
+// 6th arg = SignatureType, MUST match your wallet (mismatch -> "maker address
+// not allowed" / "invalid signature"). Current Polymarket browser wallets are
+// smart-contract "deposit wallets" -> Poly1271 (ERC-7739). CLOB_API_URL serves
+// V2 directly (clob-v2 just 301-redirects here).
 AuthenticatedClobClient clob(signer, creds, proxy_wallet,
-    137, std::string(CLOB_V2_API_URL));
+    137, std::string(CLOB_API_URL), SignatureType::Poly1271);
 
 auto order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy,
     OrderType::GTC,             // GTC, GTD, FOK, FAK
@@ -479,10 +483,18 @@ std::string sig = sign_order(signer, order, chain_id, neg_risk);
 // 11 signed fields: salt, maker, signer, tokenId, makerAmount, takerAmount,
 // side, signatureType, timestamp, metadata, builder.
 // (taker, expiration ride wire JSON but are NOT in the signed hash.)
+//
+// SignatureType MUST match the wallet: EOA=0, PolyProxy=1 (1167 proxy),
+// PolyGnosisSafe=2 (email/Magic), Poly1271=3 (smart-contract "deposit wallet",
+// the CURRENT browser-wallet onboarding — signed via ERC-7739).
 OrderV2 v2 = build_limit_order_v2(signer, token_id, "0.55", "100.0",
     Side::Buy, "0.01",
-    SignatureType::PolyGnosisSafe, &proxy_address,
+    SignatureType::Poly1271, &proxy_address,
     /*builder_code=*/nullptr, /*metadata=*/nullptr);
+v2.signer_addr = proxy_address;   // Poly1271: signer field = the account contract
+// sign_order_v2 dispatches: Poly1271 -> ERC-7739 TypedDataSign envelope
+//   ownerSig(65)|appDomainSeparator(32)|contentsHash(32)|contentsType|uint16(len)
+// others -> plain EIP-712 ECDSA. account_name/version default "DepositWallet"/"1".
 std::string sig_v2 = sign_order_v2(signer, v2, chain_id, neg_risk);
 
 // Salt: OS CSPRNG (std::random_device), masked to 53 bits for IEEE 754

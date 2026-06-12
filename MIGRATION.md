@@ -131,8 +131,10 @@ clob.cancel_order(resp->orderID);
 ### v2.0.0 (V2 path)
 
 ```cpp
+// The 6th arg is the wallet's SignatureType (see docs/auth.md). Current
+// Polymarket browser wallets are smart-contract "deposit wallets" → Poly1271.
 AuthenticatedClobClient clob(signer, creds, proxy_wallet,
-    137, std::string(CLOB_V2_API_URL));
+    137, std::string(CLOB_API_URL), SignatureType::Poly1271);
 
 auto signed_order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy,
     OrderType::GTC,
@@ -142,6 +144,7 @@ auto signed_order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy,
     /*post_only=*/false,
     /*defer_exec=*/false);
 auto resp = clob.place_order_v2(*signed_order);
+// Dollar-denominated alternative ("buy $X"): clob.build_market_buy_v2(token_id, "1.00", "0.50");
 clob.cancel_order(resp->orderID);
 ```
 

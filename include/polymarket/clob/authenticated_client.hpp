@@ -34,16 +34,25 @@ public:
     /// proxy_address: your Polymarket proxy wallet (0x-prefixed hex).
     /// Required for order placement (funder/maker in signed orders).
     /// Find it on polymarket.com → Profile → Deposit address.
+    ///
+    /// sig_type: how orders are signed, MUST match how your wallet was created:
+    ///   EOA            — a plain externally-owned account (funds on the EOA)
+    ///   PolyProxy      — browser-wallet 1167 proxy (classic MetaMask onboarding)
+    ///   PolyGnosisSafe — email/Magic (Gnosis Safe) proxy  [default, legacy]
+    ///   Poly1271       — smart-contract "deposit wallet" (the current Polymarket
+    ///                    browser-wallet onboarding); signed via ERC-7739.
     AuthenticatedClobClient(const Signer& signer,
                              Credentials creds,
                              const std::string& proxy_address = "",
                              uint64_t chain_id = 137,
-                             std::string host = std::string(CLOB_API_URL))
+                             std::string host = std::string(CLOB_API_URL),
+                             SignatureType sig_type = SignatureType::PolyGnosisSafe)
         : ClobClient(std::move(host))
         , signer_(signer)
         , auth_(signer.address_hex(), creds)
         , creds_(std::move(creds))
         , chain_id_(chain_id)
+        , sig_type_(sig_type)
     {
         if (!proxy_address.empty()) {
             // Validate address length: "0x" + 40 hex chars = 42, or 40 hex chars
@@ -59,6 +68,18 @@ public:
     }
 
     ~AuthenticatedClobClient() { cleanse_credentials(creds_); }
+
+    /// Signature type used when building orders (see the constructor).
+    void set_signature_type(SignatureType t) { sig_type_ = t; }
+    SignatureType signature_type() const { return sig_type_; }
+
+    /// Override the maker account's EIP-712 domain for Poly1271 (ERC-7739)
+    /// signing. Defaults to Polymarket's "DepositWallet" / "1"; only change it
+    /// if your wallet's `eip712Domain()` (ERC-5267) reports something else.
+    void set_account_domain(std::string name, std::string version) {
+        account_name_ = std::move(name);
+        account_version_ = std::move(version);
+    }
 
     // ============================================================
     // Order building + signing (all-in-one)
@@ -145,13 +166,54 @@ public:
         auto order = build_limit_order_v2(
             signer_, token_id, price, size, side,
             tick_str(ts->minimum_tick_size),
-            SignatureType::PolyGnosisSafe,
+            sig_type_,
             has_proxy_ ? &proxy_ : nullptr,
             builder_code, metadata);
         order.expiration = expiration;
 
-        auto signature = sign_order_v2(signer_, order, chain_id_, nr->neg_risk);
+        // Poly1271 (ERC-1271/7739 smart-contract wallets): the order's `signer`
+        // field is the contract account itself, which validates the owner's sig.
+        if (sig_type_ == SignatureType::Poly1271 && has_proxy_)
+            order.signer_addr = proxy_;
 
+        auto signature = sign_order_v2(signer_, order, chain_id_, nr->neg_risk,
+                                       account_name_, account_version_);
+
+        return SignedOrderV2{
+            .order = std::move(order),
+            .signature = std::move(signature),
+            .order_type = order_type,
+            .owner = creds_.apiKey,
+            .defer_exec = defer_exec,
+            .post_only = post_only,
+        };
+    }
+
+    /// Build a signed V2 marketable BUY for a dollar amount (like the UI's
+    /// "buy $X"), instead of a share count. Use this for small/odd-priced orders:
+    /// build_order_v2 sizes in shares, so a fractional share count produces a
+    /// maker amount with >2 decimals (rejected) or trips the $1.00 minimum.
+    /// `max_price` caps the price per share; the order fills at the resting ask,
+    /// so the actual spend is ≤ usd. Signing follows the configured signature type.
+    Result<SignedOrderV2> build_market_buy_v2(const std::string& token_id,
+                                              std::string_view usd,
+                                              std::string_view max_price,
+                                              OrderType order_type = OrderType::FOK,
+                                              const Bytes32* builder_code = nullptr,
+                                              const Bytes32* metadata = nullptr,
+                                              bool post_only = false,
+                                              bool defer_exec = false) {
+        auto nr = neg_risk(token_id);
+        if (!nr) return std::unexpected(nr.error());
+
+        auto order = polymarket::build_market_buy_v2(
+            signer_, token_id, usd, max_price, sig_type_,
+            has_proxy_ ? &proxy_ : nullptr, builder_code, metadata);
+        if (sig_type_ == SignatureType::Poly1271 && has_proxy_)
+            order.signer_addr = proxy_;
+
+        auto signature = sign_order_v2(signer_, order, chain_id_, nr->neg_risk,
+                                       account_name_, account_version_);
         return SignedOrderV2{
             .order = std::move(order),
             .signature = std::move(signature),
@@ -451,6 +513,10 @@ private:
     uint64_t chain_id_;
     Address20 proxy_{};
     bool has_proxy_ = false;
+    SignatureType sig_type_ = SignatureType::PolyGnosisSafe;
+    // EIP-712 domain of the maker account, used only for Poly1271 (ERC-7739).
+    std::string account_name_    = std::string(SCW_ACCOUNT_NAME);
+    std::string account_version_ = std::string(SCW_ACCOUNT_VERSION);
 };
 
 } // namespace polymarket

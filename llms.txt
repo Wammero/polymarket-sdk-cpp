@@ -31,7 +31,7 @@ Key libraries: simdjson (Gamma parsing), Glaze (CLOB/Data/WS parsing), ethash/ke
 
 - [GammaClient](include/polymarket/gamma/gamma_client.hpp): Public market data — markets, events, tags, series, teams. simdjson + arena allocator.
 - [ClobClient](include/polymarket/clob/clob_client.hpp): Public CLOB — orderbook, prices, spreads, tick sizes, fee rates. Adds `get_protocol_version()` / `is_v2()` for V2 detection.
-- [AuthenticatedClobClient](include/polymarket/clob/authenticated_client.hpp): Trading — `build_order` / `place_order` / `cancel_*` (V1), `build_order_v2` / `place_order_v2` / `cancel_market_orders` (V2). L2 HMAC auth.
+- [AuthenticatedClobClient](include/polymarket/clob/authenticated_client.hpp): Trading — `build_order` / `place_order` / `cancel_*` (V1), `build_order_v2` / `build_market_buy_v2` (buy $X) / `place_order_v2` / `cancel_market_orders` (V2). Constructor takes a `SignatureType` (EOA/PolyProxy/PolyGnosisSafe/Poly1271) that MUST match the wallet; `Poly1271` smart-contract wallets are signed via ERC-7739. L2 HMAC auth.
 - [DataClient](include/polymarket/data/data_client.hpp): Positions, trades, leaderboard, activity, holders. Glaze JSON.
 - [WsClient](include/polymarket/ws/ws_client.hpp): Real-time WebSocket — book updates, price changes, trades. Custom uSockets transport.
 - [RtdsClient](include/polymarket/rtds/rtds_client.hpp): Live trade feed (ws-live-data.polymarket.com) — whale tracking, copy trading. First non-TypeScript implementation.

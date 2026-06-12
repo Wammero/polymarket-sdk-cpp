@@ -118,9 +118,11 @@ Signer signer("0xprivate_key...");
 AuthenticatedClobClient clob(signer, {api_key, secret, passphrase},
     "0xYourProxyWalletAddress",
     /*chain_id=*/137,
-    /*host=*/std::string(CLOB_V2_API_URL));
+    /*host=*/std::string(CLOB_API_URL),       // serves V2 directly (clob-v2 just 301s here)
+    /*sig_type=*/SignatureType::Poly1271);     // MUST match your wallet — see auth.md
 
-// Build, sign, and place a V2 order (EIP-712 domain v2)
+// Build, sign, and place a V2 order (EIP-712 domain v2). Signing — including the
+// ERC-7739 envelope for Poly1271 smart-contract wallets — is handled per sig_type.
 auto order = clob.build_order_v2(token_id, "0.55", "100", Side::Buy,
     OrderType::GTC,           // also: GTD, FOK, FAK
     /*expiration=*/0,
@@ -134,6 +136,20 @@ if (result) printf("Order placed: %s\n", result->orderID.c_str());
 
 clob.cancel_order(result->orderID);
 clob.cancel_market_orders();   // V2 endpoint — cancel all open market orders
+```
+
+### Buy a dollar amount ("buy $X", like the UI)
+
+`build_order_v2` sizes in **shares**, so an arbitrary dollar target maps to a
+fractional share count whose `maker_amount` can exceed USDC's 2-decimal precision
+(`invalid amounts`) or fall under the **$1.00 order minimum** (`min size: 1`). For
+dollar-denominated buys use `build_market_buy_v2`, which sizes the amounts in USDC:
+
+```cpp
+// Spend up to $1.00, paying no more than 0.50/share. Fills at the resting ask,
+// so the actual spend is <= $1.00 (never overshoots the target).
+auto order  = clob.build_market_buy_v2(token_id, /*usd=*/"1.00", /*max_price=*/"0.50");
+auto result = clob.place_order_v2(*order);
 ```
 
 ## Trading — V1 (legacy, USDC.e exchange)

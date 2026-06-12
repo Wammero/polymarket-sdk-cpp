@@ -1,5 +1,47 @@
 # Changelog
 
+## [2.1.0] - 2026-06-12 — Poly1271 / ERC-7739 smart-contract wallet signing
+
+Polymarket's current browser-wallet onboarding creates a **smart-contract
+"deposit wallet"**, which the v2.0.0 V2 path could not sign for: `Poly1271` was
+declared in the enum but never implemented, and `build_order_v2` hard-coded
+`PolyGnosisSafe`. Orders from such wallets were rejected (`maker address not
+allowed`, then `invalid POLY_1271 signature`). This release makes V2 order
+placement work for every wallet type.
+
+### Added
+- `sign_order_v2_typed_data_sign()` — full **ERC-7739 `TypedDataSign`** signing
+  for smart-contract wallets: sets the order `signer` to the account contract and
+  emits the envelope `ownerSig ‖ appDomainSeparator ‖ contentsHash ‖ contentsType
+  ‖ uint16(len)`. Validated by reconstructing a live Polymarket trade and
+  recovering the owner via `ecrecover`.
+- `sign_order_v2()` now **dispatches on `order.signature_type`**: `Poly1271` →
+  ERC-7739 envelope, all other types → plain EIP-712 ECDSA (unchanged). New
+  optional `account_name` / `account_version` params (default `DepositWallet`/`1`).
+- `AuthenticatedClobClient` gains a `sig_type` constructor parameter (default
+  `PolyGnosisSafe`, preserving v2.0.0 behavior), `set_signature_type()`,
+  `signature_type()`, and `set_account_domain()`.
+- `build_market_buy_v2()` (free function + `AuthenticatedClobClient` method) — a
+  marketable BUY denominated in **USDC dollars** ("buy $X"), like the UI. Sizes
+  `maker_amount`/`taker_amount` to the exchange's precision (USDC ≤ 2dp, shares
+  ≤ 4dp), so it can't trip the `invalid amounts` (>2dp maker) or `min size: 1`
+  ($1.00 minimum) errors that the share-denominated `build_order_v2` hits on a
+  fractional share count.
+- `ORDER_V2_EIP712_TYPE`, `SCW_ACCOUNT_NAME`, `SCW_ACCOUNT_VERSION` constants.
+
+### Fixed
+- `build_order_v2` now uses the configured signature type instead of a hard-coded
+  `PolyGnosisSafe`, and sets `signer = funder` for `Poly1271` wallets.
+- HTTP client sets `CURLOPT_POSTREDIR = CURL_REDIR_POST_ALL`, so the
+  `clob-v2 → clob` **301 keeps the POST body**. Without it, `POST /order` was
+  silently downgraded to a body-less `GET` and failed with no response. (Prefer
+  `CLOB_API_URL` directly to avoid the redirect entirely.)
+
+### Migration
+- Existing callers are unaffected (defaults preserve v2.0.0 behavior). To trade
+  from a current Polymarket browser wallet, pass `SignatureType::Poly1271`:
+  `AuthenticatedClobClient clob(signer, creds, proxy, 137, std::string(CLOB_API_URL), SignatureType::Poly1271);`
+
 ## [2.0.0] - 2026-05-24 — CLOB V2 support
 
 Polymarket archived the v1 SDKs on 2026-05-11 in favor of V2 (pUSD collateral,

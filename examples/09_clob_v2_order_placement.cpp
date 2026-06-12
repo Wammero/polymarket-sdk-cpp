@@ -3,6 +3,8 @@
 // Required env vars:
 //   POLY_PRIVATE_KEY, POLY_API_KEY, POLY_SECRET, POLY_PASSPHRASE, POLY_PROXY_WALLET
 // Optional:
+//   POLY_SIGNATURE_TYPE   (0=EOA, 1=PolyProxy, 2=PolyGnosisSafe, 3=Poly1271;
+//                          default 3 — the current Polymarket browser-wallet flow)
 //   POLY_TOKEN_YES        (pin a market)
 //   POLY_BUILDER_CODE     (32-byte hex, builder fee attribution)
 
@@ -27,6 +29,18 @@ static std::string require_env(const char* name) {
 static const char* opt_env(const char* name) {
     const char* v = std::getenv(name);
     return (v && *v) ? v : nullptr;
+}
+
+// Pick the signature type from POLY_SIGNATURE_TYPE. It MUST match how your wallet
+// was created. The current Polymarket browser-wallet onboarding creates a smart-
+// contract "deposit wallet" → Poly1271 (signed via ERC-7739), so that's the default.
+static SignatureType parse_sig_type(const char* s) {
+    switch (s ? std::atoi(s) : 3) {
+        case 0:  return SignatureType::EOA;
+        case 1:  return SignatureType::PolyProxy;
+        case 2:  return SignatureType::PolyGnosisSafe;
+        default: return SignatureType::Poly1271;
+    }
 }
 
 static Bytes32 parse_bytes32(std::string_view hex) {
@@ -59,8 +73,14 @@ int main() {
     printf("Wallet:    %s\n", signer.address_hex().c_str());
     printf("Funder:    %s\n", proxy_wallet.c_str());
 
+    // clob.polymarket.com serves the V2 protocol directly (clob-v2 just 301-
+    // redirects here). sig_type must match your wallet — see parse_sig_type above.
+    const SignatureType sig_type = parse_sig_type(opt_env("POLY_SIGNATURE_TYPE"));
+    static constexpr const char* SIG_NAMES[] = {"EOA", "PolyProxy", "PolyGnosisSafe", "Poly1271"};
+    printf("SigType:   %s\n", SIG_NAMES[static_cast<int>(sig_type)]);
+
     AuthenticatedClobClient clob(signer, creds, proxy_wallet,
-        137, std::string(CLOB_V2_API_URL));
+        137, std::string(CLOB_API_URL), sig_type);
 
     auto proto = clob.get_protocol_version();
     if (!proto) {
@@ -132,6 +152,20 @@ int main() {
         return 1;
     }
     printf("Cancelled: %s\n", placed->orderID.c_str());
+
+    // Dollar-denominated buy ("buy $X", like the UI). Sizes the amounts in USDC,
+    // so it never trips the share-rounding / $1.00-minimum pitfalls of build_order_v2.
+    printf("\n=== Build a $1.00 market buy (USDC-denominated) ===\n");
+    auto dollar_order = clob.build_market_buy_v2(token_id, /*usd=*/"1.00", /*max_price=*/"0.50");
+    if (!dollar_order) {
+        fprintf(stderr, "build_market_buy_v2 failed: %s\n", dollar_order.error().message().c_str());
+        return 1;
+    }
+    printf("Built:     maker=$%.2f  taker=%.4f shares  (signed, ready to post)\n",
+        dollar_order->order.maker_amount / 1e6, dollar_order->order.taker_amount / 1e6);
+    // Execute it with:  clob.place_order_v2(*dollar_order);
+    // (marketable — it fills at the resting ask and spends real funds, so it is
+    //  left unposted here.)
 
     printf("\nDone.\n");
     return 0;
