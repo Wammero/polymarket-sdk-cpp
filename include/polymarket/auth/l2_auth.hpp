@@ -2,7 +2,8 @@
 
 // L2 Auth — HMAC-SHA256 signed headers for every authenticated API request.
 // Message format: "{timestamp}{METHOD}{path}{body}" → HMAC → base64url.
-// HmacCtx is pre-keyed once; each sign() call is ~178ns.
+// The secret is decoded once; HmacCtx reuses its EVP_MAC context and re-applies
+// the key per sign() (required for correctness on older OpenSSL — see hmac.hpp).
 
 #include <polymarket/crypto/hmac.hpp>
 #include <openssl/crypto.h>
@@ -48,7 +49,7 @@ struct L2Headers {
 };
 
 /// L2 Auth: HMAC-signed headers for every authenticated request.
-/// Pre-keyed HmacCtx for ~178ns per sign (vs ~1176ns cold).
+/// Reuses a keyed HmacCtx so each request only runs HMAC (no EVP_MAC_fetch).
 class L2Auth {
 public:
     L2Auth(std::string address, Credentials creds)

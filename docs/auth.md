@@ -161,7 +161,9 @@ The V2 wire-format JSON body sent to `POST /order` also includes top-level
 ## Security notes
 
 - Private key is zeroed on `Signer` destruction and move
-- HMAC context is pre-keyed — secret is only decoded once
+- HMAC secret is decoded once and stored as the key; `HmacCtx` re-applies it per
+  `sign()` (reusing it via a NULL-key re-init returns a wrong MAC on OpenSSL
+  3.0.2) and zeroes the key on destruction
 - `SSL_VERIFY_PEER` enabled for WebSocket and HTTP TLS
 - Salt masked to 53 bits for IEEE 754 JSON safety
 - V1 and V2 signing paths are isolated: `sign_order` (V1) and `sign_order_v2`

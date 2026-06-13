@@ -1,8 +1,9 @@
 #pragma once
 
 // HMAC-SHA256 + Base64url — used for L2 API authentication.
-// HmacCtx reuses pre-keyed EVP_MAC context to avoid per-call init overhead.
-// Base64url uses custom LUT encoder instead of OpenSSL BIO chain.
+// HmacCtx reuses the fetched EVP_MAC + context to avoid per-call fetch/alloc;
+// the key is re-applied on every sign() (reuse via NULL-key init is broken on
+// OpenSSL 3.0.2 — see HmacCtx::sign). Base64url uses a custom LUT encoder.
 
 #include <openssl/evp.h>
 #include <openssl/params.h>
@@ -16,17 +17,21 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace polymarket {
 
 /// HMAC-SHA256 result (32 bytes).
 using HmacSha256 = std::array<uint8_t, 32>;
 
-/// Reusable HMAC-SHA256 context — amortizes EVP_MAC_fetch + key setup.
-/// First call: ~1400ns (fetch+init). Subsequent calls: ~200ns (reinit+update+final).
+/// Reusable HMAC-SHA256 context — amortizes the one-time EVP_MAC_fetch +
+/// EVP_MAC_CTX_new. Each sign() re-applies the stored key then update+final;
+/// reusing the key via EVP_MAC_init(ctx, NULL, ...) is NOT safe — OpenSSL 3.0.2
+/// drops the key after final() and returns a wrong MAC on the 2nd+ call.
 class HmacCtx {
     EVP_MAC* mac_ = nullptr;
     EVP_MAC_CTX* base_ = nullptr;
+    std::vector<uint8_t> key_;  // retained so sign() can re-key every call (see sign())
 public:
     HmacCtx() {
         mac_ = EVP_MAC_fetch(nullptr, "HMAC", nullptr);
@@ -40,6 +45,7 @@ public:
     }
 
     ~HmacCtx() {
+        if (!key_.empty()) OPENSSL_cleanse(key_.data(), key_.size());
         if (base_) EVP_MAC_CTX_free(base_);
         if (mac_) EVP_MAC_free(mac_);
     }
@@ -47,15 +53,17 @@ public:
     HmacCtx(const HmacCtx&) = delete;
     HmacCtx& operator=(const HmacCtx&) = delete;
 
-    HmacCtx(HmacCtx&& o) noexcept : mac_(o.mac_), base_(o.base_) {
+    HmacCtx(HmacCtx&& o) noexcept
+        : mac_(o.mac_), base_(o.base_), key_(std::move(o.key_)) {
         o.mac_ = nullptr;
         o.base_ = nullptr;
     }
     HmacCtx& operator=(HmacCtx&& o) noexcept {
         if (this != &o) {
+            if (!key_.empty()) OPENSSL_cleanse(key_.data(), key_.size());
             if (base_) EVP_MAC_CTX_free(base_);
             if (mac_) EVP_MAC_free(mac_);
-            mac_ = o.mac_; base_ = o.base_;
+            mac_ = o.mac_; base_ = o.base_; key_ = std::move(o.key_);
             o.mac_ = nullptr; o.base_ = nullptr;
         }
         return *this;
@@ -63,19 +71,22 @@ public:
 
     /// Set key (call once, then sign() many times).
     void set_key(const uint8_t* key, size_t key_len) {
+        key_.assign(key, key + key_len);
+    }
+
+    /// Sign data with the pre-set key.
+    HmacSha256 sign(const uint8_t* data, size_t len) {
+        // Re-key on every call. Reusing the key via EVP_MAC_init(ctx, NULL, ...)
+        // is unreliable for HMAC before the OpenSSL 3.0.x fix (3.0.2 returns a
+        // *wrong* MAC on the 2nd and later calls — the key is not retained after
+        // EVP_MAC_final), so pass the key explicitly each time. The EVP_MAC_CTX
+        // and fetched EVP_MAC are still reused, so this only re-runs key setup.
         OSSL_PARAM params[] = {
             OSSL_PARAM_construct_utf8_string("digest", const_cast<char*>("SHA256"), 0),
             OSSL_PARAM_construct_end()
         };
-        if (!EVP_MAC_init(base_, key, key_len, params))
-            throw std::runtime_error("HmacCtx::set_key: EVP_MAC_init failed");
-    }
-
-    /// Sign data with pre-set key.
-    HmacSha256 sign(const uint8_t* data, size_t len) {
-        // Re-init with same key (no alloc, just reset internal state)
-        if (!EVP_MAC_init(base_, nullptr, 0, nullptr))
-            throw std::runtime_error("HmacCtx::sign: EVP_MAC_init (reinit) failed");
+        if (!EVP_MAC_init(base_, key_.data(), key_.size(), params))
+            throw std::runtime_error("HmacCtx::sign: EVP_MAC_init failed");
         if (!EVP_MAC_update(base_, data, len))
             throw std::runtime_error("HmacCtx::sign: EVP_MAC_update failed");
         HmacSha256 result;

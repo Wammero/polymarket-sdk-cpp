@@ -84,6 +84,25 @@ TEST_CASE("HmacCtx reuse gives same result", "[crypto][hmac]") {
     REQUIRE(s1 == "eHaylCwqRSOa2LFD77Nt_SaTpbsxzN8eTEI3LryhEj4=");
 }
 
+// Regression: every sign() after the first must stay correct, including for a
+// DIFFERENT message. OpenSSL 3.0.2's HMAC dropped the key on re-init with a NULL
+// key, so the 2nd+ sign returned a wrong MAC — only reproducible across calls
+// with distinct messages (a fixed-message reuse check can mask it).
+TEST_CASE("HmacCtx reuse stays correct across different messages", "[crypto][hmac]") {
+    const std::string_view secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    auto key = base64url_decode(secret);
+    HmacCtx ctx;
+    ctx.set_key(reinterpret_cast<const uint8_t*>(key.data()), key.size());
+
+    const char* msgs[] = {"1GET/", R"(1000000test-sign/orders{"hash":"0x123"})", "1GET/"};
+    for (const char* m : msgs) {
+        auto reused  = base64url_encode(
+            ctx.sign(reinterpret_cast<const uint8_t*>(m), std::strlen(m)));
+        auto oneshot = poly_hmac_sign(secret, m);   // fresh context, ground truth
+        REQUIRE(reused == oneshot);
+    }
+}
+
 // === Base64url ===
 
 TEST_CASE("base64url encode 32 zero bytes", "[crypto][base64]") {

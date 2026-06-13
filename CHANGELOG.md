@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.1.1] - 2026-06-13 — Fix L2 HMAC key reuse on OpenSSL 3.0.2
+
+### Fixed
+- `HmacCtx::sign()` re-applied the key via `EVP_MAC_init(ctx, NULL, 0, NULL)` to
+  reuse the pre-keyed context. On **OpenSSL 3.0.2** (e.g. Ubuntu 22.04) the key is
+  dropped after `EVP_MAC_final()`, so the **1st sign of a context was correct but
+  every later sign returned a wrong MAC** — authenticated requests after the first
+  failed with `Unauthorized/Invalid api key` (the 1st order of a process placed,
+  the rest were rejected). Newer OpenSSL (3.0.13+) retained the key, so the bug
+  was invisible on dev machines and in CI. `HmacCtx` now stores the key and passes
+  it to `EVP_MAC_init` on every `sign()` (and zeroes it on destruction); the
+  fetched `EVP_MAC` + `EVP_MAC_CTX` are still reused.
+- Regression test signs **distinct** messages in sequence against a fresh one-shot
+  HMAC (a same-message reuse check could not catch this).
+
 ## [2.1.0] - 2026-06-12 — Poly1271 / ERC-7739 smart-contract wallet signing
 
 Polymarket's current browser-wallet onboarding creates a **smart-contract
